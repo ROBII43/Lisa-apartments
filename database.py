@@ -27,10 +27,7 @@ def _connection_config(include_database=True):
         "user": os.getenv("DB_USER", "root"),
         "password": os.getenv("DB_PASSWORD", ""),
         "use_pure": True,
-        "ssl_ca": os.getenv(
-            "DB_SSL_CA",
-            "/etc/ssl/certs/ca-certificates.crt"
-        ),
+        "ssl_ca": os.getenv("DB_SSL_CA"),
         "ssl_verify_cert": True,
         "ssl_verify_identity": True,
         "connection_timeout": 20,
