@@ -3,7 +3,7 @@
     {% if a.images %}
       <div class="image-carousel apartment-carousel" data-carousel data-interval="5500" role="region" aria-roledescription="carousel" aria-label="{{ a.name }} photos">
         {% for image in a.images %}
-          <img class="carousel-slide{% if loop.first %} is-active{% endif %}" src="{{ url_for('static', filename=image.image_path) }}" alt="{{ a.name }} photo {{ loop.index }}" loading="lazy" {% if not loop.first %}aria-hidden="true"{% endif %}>
+          <img class="carousel-slide{% if loop.first %} is-active{% endif %}" src="{{ uploaded_image_url(image.image_path) }}" alt="{{ a.name }} photo {{ loop.index }}" loading="lazy" {% if not loop.first %}aria-hidden="true"{% endif %}>
         {% endfor %}
         {% if a.images|length > 1 %}
           <div class="carousel-controls carousel-controls-card">

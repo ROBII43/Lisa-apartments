@@ -7,6 +7,7 @@ A Flask + MySQL accommodation website starter with:
 - Responsive hospitality website with apartment listings, booking guidance and guest FAQs
 - Date-aware booking enquiry form with optional check-in/check-out times and stay-length feedback
 - Admin-managed apartment listings, descriptions, rates, amenities and server-stored photo galleries
+- Admin-managed website logo and favicon uploads, stored on the server
 - Admin-managed homepage copy, business contact details and FAQs
 - Booking request form (requests are pending until management confirms)
 - WhatsApp enquiry link
@@ -14,7 +15,9 @@ A Flask + MySQL accommodation website starter with:
 - Admin dashboard for bookings, enquiries, apartment visibility and admin accounts
 - Database tables created and checked automatically from `schema.sql`
 
-Admins can upload JPG, PNG or WebP photos (up to 8 MB each, 8 per upload). Photos are stored under `static/uploads/` and are served by the site. Homepage and apartment slideshows automatically use the number of photos in each gallery.
+Admins can upload JPG, PNG or WebP photos (up to 8 MB each, 8 per upload). Homepage and apartment slideshows automatically use the number of photos in each gallery. The logo accepts JPG, PNG or WebP; the favicon accepts ICO or PNG.
+
+Uploads are stored in `static/uploads/` by default. For Render, attach a persistent disk mounted at `/var/data` and set the service environment variable `UPLOAD_DIRECTORY` to `/var/data/uploads`; otherwise uploaded images can disappear when the service restarts or redeploys. If existing gallery previews are broken, their files need to be uploaded again after persistent storage is configured.
 
 ## 1. Requirements
 - Python 3.10+
@@ -56,6 +59,6 @@ Admin: http://127.0.0.1:5000/admin/login
 - Set a strong SECRET_KEY; set FLASK_DEBUG=0.
 - Deploy behind HTTPS using a production WSGI server (e.g. Waitress on Windows or Gunicorn on Linux).
 - Configure database backups, server firewall and strong admin password.
-- Include `static/uploads/` in server backups; these are the site's uploaded photos.
+- Include the configured upload directory in server backups; these are the site's uploaded photos and branding assets.
 - Add a privacy notice and booking/cancellation policy.
 - Online requests are enquiries only: no payment processing or automatic availability blocking is implemented yet. Management must confirm each booking.

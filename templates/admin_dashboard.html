@@ -53,7 +53,7 @@
           </form>
           <div class="admin-gallery-strip">
             {% for image in a.images %}
-              <div class="admin-gallery-thumb"><img src="{{ url_for('static', filename=image.image_path) }}" alt="{{ a.name }} photo {{ loop.index }}" loading="lazy"><span>Photo {{ loop.index }}</span><form method="post" action="{{ url_for('delete_apartment_image', image_id=image.id) }}" data-confirm="Delete this apartment photo?"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="admin-danger">Remove</button></form></div>
+              <div class="admin-gallery-thumb"><img src="{{ uploaded_image_url(image.image_path) }}" alt="{{ a.name }} photo {{ loop.index }}" loading="lazy"><span>Photo {{ loop.index }}</span><form method="post" action="{{ url_for('delete_apartment_image', image_id=image.id) }}" data-confirm="Delete this apartment photo?"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="admin-danger">Remove</button></form></div>
             {% else %}<p class="gallery-empty-note">No photos yet. Add server-stored images for the apartment slideshow.</p>{% endfor %}
           </div>
           <form method="post" enctype="multipart/form-data" action="{{ url_for('upload_apartment_images', apartment_id=a.id) }}" class="admin-upload-form">
@@ -93,6 +93,34 @@
   <section class="admin-panel" id="site-settings">
     <div class="admin-panel-heading"><div><span class="eyebrow">YOUR BRAND, YOUR STORY</span><h2>Website content & business details</h2></div></div>
     <p class="admin-panel-note">Changes are published to the public website when saved. Leave a contact field blank to hide it.</p>
+    <form method="post" enctype="multipart/form-data" action="{{ url_for('update_brand_assets') }}" class="brand-assets-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <h3>Logo & favicon</h3>
+      <p class="admin-panel-note">Upload either or both images. Leaving a file field empty keeps its current image.</p>
+      <div class="brand-asset-grid">
+        <div class="brand-asset-card">
+          <strong>Website logo</strong>
+          {% if settings.logo_image_path %}
+            <img class="brand-asset-preview logo-asset-preview" src="{{ uploaded_image_url(settings.logo_image_path) }}" alt="Current website logo">
+          {% else %}
+            <div class="brand-asset-preview brand-asset-empty">No logo uploaded</div>
+          {% endif %}
+          <label>Choose logo<input type="file" name="logo_file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"></label>
+          <small>JPG, PNG or WebP · 8 MB maximum</small>
+        </div>
+        <div class="brand-asset-card">
+          <strong>Browser favicon</strong>
+          {% if settings.favicon_image_path %}
+            <img class="brand-asset-preview favicon-asset-preview" src="{{ uploaded_image_url(settings.favicon_image_path) }}" alt="Current browser favicon">
+          {% else %}
+            <div class="brand-asset-preview brand-asset-empty">No favicon uploaded</div>
+          {% endif %}
+          <label>Choose favicon<input type="file" name="favicon_file" accept=".ico,.png,image/x-icon,image/png"></label>
+          <small>ICO or PNG · 8 MB maximum</small>
+        </div>
+      </div>
+      <button class="btn btn-dark">Upload brand assets <span aria-hidden="true">↗</span></button>
+    </form>
     <form method="post" action="{{ url_for('update_settings') }}" class="settings-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <h3>Business details</h3>
@@ -145,7 +173,7 @@
           </form>
           <div class="admin-gallery-strip">
             {% for image in site_images[section] %}
-              <div class="admin-gallery-thumb"><img src="{{ url_for('static', filename=image.image_path) }}" alt="{{ title }} photo {{ loop.index }}" loading="lazy"><span>Slide {{ loop.index }}</span><form method="post" action="{{ url_for('delete_site_image', image_id=image.id) }}" data-confirm="Delete this homepage photo?"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="admin-danger">Remove</button></form></div>
+              <div class="admin-gallery-thumb"><img src="{{ uploaded_image_url(image.image_path) }}" alt="{{ title }} photo {{ loop.index }}" loading="lazy"><span>Slide {{ loop.index }}</span><form method="post" action="{{ url_for('delete_site_image', image_id=image.id) }}" data-confirm="Delete this homepage photo?"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="admin-danger">Remove</button></form></div>
             {% else %}<p class="gallery-empty-note">No photos uploaded yet.</p>{% endfor %}
           </div>
         </article>

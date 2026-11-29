@@ -6,7 +6,7 @@
   {% if hero_images %}
     <div class="image-carousel hero-carousel" data-carousel data-interval="6000" role="region" aria-roledescription="carousel" aria-label="Lisa Apartments hero photos">
       {% for image in hero_images %}
-        <img class="hero-image carousel-slide{% if loop.first %} is-active{% endif %}" src="{{ url_for('static', filename=image.image_path) }}" alt="Lisa Apartments homepage photo {{ loop.index }}" {% if not loop.first %}aria-hidden="true"{% endif %}>
+        <img class="hero-image carousel-slide{% if loop.first %} is-active{% endif %}" src="{{ uploaded_image_url(image.image_path) }}" alt="Lisa Apartments homepage photo {{ loop.index }}" {% if not loop.first %}aria-hidden="true"{% endif %}>
       {% endfor %}
       {% if hero_images|length > 1 %}
         <div class="carousel-controls carousel-controls-hero">
@@ -70,7 +70,7 @@
   {% if experience_images %}
     <div class="image-carousel experience-gallery" data-carousel data-interval="6500" role="region" aria-roledescription="carousel" aria-label="Lisa Apartments experience photos">
       {% for image in experience_images %}
-        <img class="experience-photo carousel-slide{% if loop.first %} is-active{% endif %}" src="{{ url_for('static', filename=image.image_path) }}" alt="Lisa Apartments experience photo {{ loop.index }}" loading="lazy" {% if not loop.first %}aria-hidden="true"{% endif %}>
+        <img class="experience-photo carousel-slide{% if loop.first %} is-active{% endif %}" src="{{ uploaded_image_url(image.image_path) }}" alt="Lisa Apartments experience photo {{ loop.index }}" loading="lazy" {% if not loop.first %}aria-hidden="true"{% endif %}>
       {% endfor %}
       {% if experience_images|length > 1 %}
         <div class="carousel-controls carousel-controls-feature">

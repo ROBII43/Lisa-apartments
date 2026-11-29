@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#382416">
   <meta name="description" content="{% block description %}A welcoming place to relax, recharge and feel at home in Tenwek, Bomet County.{% endblock %}">
   <title>{% block title %}Lisa Apartments & Airbnb Tenwek{% endblock %}</title>
+  {% if settings.favicon_image_path %}<link rel="icon" href="{{ uploaded_image_url(settings.favicon_image_path) }}">{% endif %}
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&display=swap" rel="stylesheet">
@@ -20,7 +21,7 @@
   </div>
   <header class="site-header">
     <a class="brand" href="{{ url_for('home') }}" aria-label="{{ business_name }} home">
-      <span class="brand-mark">L</span>
+      {% if settings.logo_image_path %}<img class="brand-logo" src="{{ uploaded_image_url(settings.logo_image_path) }}" alt="">{% else %}<span class="brand-mark" aria-hidden="true">L</span>{% endif %}
       <span class="brand-copy">LISA <small>APARTMENTS & AIRBNB</small></span>
     </a>
     <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="main-nav" aria-label="Open navigation">
@@ -50,7 +51,7 @@
     <div class="footer-main">
       <div class="footer-brand-block">
         <a class="brand footer-brand" href="{{ url_for('home') }}">
-          <span class="brand-mark">L</span>
+          {% if settings.logo_image_path %}<img class="brand-logo" src="{{ uploaded_image_url(settings.logo_image_path) }}" alt="">{% else %}<span class="brand-mark" aria-hidden="true">L</span>{% endif %}
           <span class="brand-copy">LISA <small>APARTMENTS & AIRBNB</small></span>
         </a>
         <p>A welcoming place to relax, recharge and feel at home in Tenwek.</p>

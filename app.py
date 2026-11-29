@@ -10,7 +10,17 @@ from pathlib import Path
 from urllib.parse import quote
 
 from dotenv import load_dotenv
-from flask import Flask, abort, flash, redirect, render_template, request, session, url_for
+from flask import (
+    Flask,
+    abort,
+    flash,
+    redirect,
+    render_template,
+    request,
+    send_from_directory,
+    session,
+    url_for,
+)
 from mysql.connector.errors import Error as MySQLConnectorError
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -22,7 +32,9 @@ app = Flask(__name__)
 app.secret_key = os.getenv("SECRET_KEY", "change-this-secret-before-deployment")
 app.config["MAX_CONTENT_LENGTH"] = 70 * 1024 * 1024
 
-UPLOAD_DIRECTORY = Path(app.static_folder) / "uploads"
+UPLOAD_DIRECTORY = Path(
+    os.getenv("UPLOAD_DIRECTORY", str(Path(app.static_folder) / "uploads"))
+).expanduser().resolve()
 MAX_IMAGE_SIZE = 8 * 1024 * 1024
 MAX_IMAGES_PER_UPLOAD = 8
 
@@ -32,6 +44,8 @@ DEFAULT_SITE_SETTINGS = {
     "public_email": os.getenv("PUBLIC_EMAIL", ""),
     "whatsapp_number": os.getenv("WHATSAPP_NUMBER", ""),
     "location_text": os.getenv("LOCATION_TEXT", "Tenwek, Bomet County, Kenya"),
+    "logo_image_path": "",
+    "favicon_image_path": "",
     "hero_eyebrow": "A WARM WELCOME IN TENWEK",
     "hero_title_first": "Come for a stay.",
     "hero_title_second": "Feel at home.",
@@ -229,12 +243,64 @@ def store_uploaded_images(files):
     return stored_paths
 
 
+def prepare_brand_asset(upload, asset_type):
+    if not upload or not upload.filename:
+        return None
+
+    extension = Path(upload.filename).suffix.lower()
+    allowed_extensions = {
+        "logo": {".jpg", ".jpeg", ".png", ".webp"},
+        "favicon": {".ico", ".png"},
+    }
+    if extension not in allowed_extensions[asset_type]:
+        if asset_type == "logo":
+            raise ValueError("Use JPG, PNG or WebP for the logo.")
+        raise ValueError("Use ICO or PNG for the favicon.")
+
+    content = upload.stream.read(MAX_IMAGE_SIZE + 1)
+    if not content:
+        raise ValueError("The selected brand image is empty.")
+    if len(content) > MAX_IMAGE_SIZE:
+        raise ValueError("Each brand image must be 8 MB or smaller.")
+    if extension in (".jpg", ".jpeg") and not content.startswith(b"\xff\xd8\xff"):
+        raise ValueError("The selected logo is not a valid JPEG image.")
+    if extension == ".png" and not content.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("The selected image is not a valid PNG image.")
+    if extension == ".webp" and not (
+        content.startswith(b"RIFF") and content[8:12] == b"WEBP"
+    ):
+        raise ValueError("The selected logo is not a valid WebP image.")
+    if extension == ".ico" and not (
+        content.startswith(b"\x00\x00\x01\x00")
+        and len(content) >= 6
+        and int.from_bytes(content[4:6], "little") > 0
+    ):
+        raise ValueError("The selected favicon is not a valid ICO image.")
+    return extension, content
+
+
 def remove_uploaded_image(image_path):
-    if not re.fullmatch(r"uploads/[a-f0-9]{32}\.(?:jpg|jpeg|png|webp)", image_path):
+    if not re.fullmatch(r"uploads/[a-f0-9]{32}\.(?:jpg|jpeg|png|webp|ico)", image_path):
         raise ValueError("Invalid image path stored in the database.")
     path = UPLOAD_DIRECTORY / image_path.split("/", 1)[1]
     if path.is_file():
         path.unlink()
+
+
+def uploaded_image_url(image_path):
+    if not re.fullmatch(r"uploads/[a-f0-9]{32}\.(?:jpg|jpeg|png|webp|ico)", image_path):
+        raise ValueError("Invalid image path stored in the database.")
+    return url_for("uploaded_file", filename=Path(image_path).name)
+
+
+app.add_template_global(uploaded_image_url)
+
+
+@app.route("/uploads/<path:filename>")
+def uploaded_file(filename):
+    if not re.fullmatch(r"[a-f0-9]{32}\.(?:jpg|jpeg|png|webp|ico)", filename):
+        abort(404)
+    return send_from_directory(UPLOAD_DIRECTORY, filename)
 
 
 @app.route("/")
@@ -742,7 +808,11 @@ def delete_site_image(image_id):
 @app.route("/admin/settings", methods=["POST"])
 @admin_required
 def update_settings():
-    text_fields = tuple(DEFAULT_SITE_SETTINGS)
+    text_fields = tuple(
+        key
+        for key in DEFAULT_SITE_SETTINGS
+        if key not in ("logo_image_path", "favicon_image_path")
+    )
     values = {key: request.form.get(key, "").strip() for key in text_fields}
     if not values["business_name"] or len(values["business_name"]) > 150:
         flash("Business name is required and must be 150 characters or fewer.", "error")
@@ -765,6 +835,72 @@ def update_settings():
         cur.close()
         conn.close()
     flash("Website settings saved.", "success")
+    return admin_section("site-settings")
+
+
+@app.route("/admin/brand-assets", methods=["POST"])
+@admin_required
+def update_brand_assets():
+    assets = {}
+    try:
+        for setting_key, field_name, asset_type in (
+            ("logo_image_path", "logo_file", "logo"),
+            ("favicon_image_path", "favicon_file", "favicon"),
+        ):
+            prepared = prepare_brand_asset(request.files.get(field_name), asset_type)
+            if prepared:
+                assets[setting_key] = prepared
+    except ValueError as exc:
+        flash(str(exc), "error")
+        return admin_section("site-settings")
+
+    if not assets:
+        flash("Choose a logo or favicon to upload.", "error")
+        return admin_section("site-settings")
+
+    stored_paths = {}
+    old_paths = {}
+    conn = None
+    cur = None
+    try:
+        conn = db()
+        cur = conn.cursor()
+        for setting_key, (extension, content) in assets.items():
+            cur.execute(
+                "SELECT setting_value FROM site_settings WHERE setting_key=%s",
+                (setting_key,),
+            )
+            previous = cur.fetchone()
+            old_paths[setting_key] = previous[0] if previous else None
+
+            UPLOAD_DIRECTORY.mkdir(parents=True, exist_ok=True)
+            filename = f"{uuid.uuid4().hex}{extension}"
+            image_path = f"uploads/{filename}"
+            stored_paths[setting_key] = image_path
+            (UPLOAD_DIRECTORY / filename).write_bytes(content)
+            cur.execute(
+                """INSERT INTO site_settings (setting_key, setting_value)
+                VALUES (%s, %s)
+                ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)""",
+                (setting_key, image_path),
+            )
+        conn.commit()
+    except (MySQLConnectorError, OSError):
+        if conn is not None:
+            conn.rollback()
+        for image_path in stored_paths.values():
+            remove_uploaded_image(image_path)
+        raise
+    finally:
+        if cur is not None:
+            cur.close()
+        if conn is not None:
+            conn.close()
+
+    for image_path in old_paths.values():
+        if image_path:
+            remove_uploaded_image(image_path)
+    flash("Brand assets uploaded and published.", "success")
     return admin_section("site-settings")
 
 
