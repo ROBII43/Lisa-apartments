@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}Contact Lisa Apartments | Tenwek, Kenya{% endblock %}
+{% block description %}Questions about a stay in Tenwek? Contact Lisa Apartments by message or WhatsApp and our team will be glad to assist.{% endblock %}
+{% block content %}
+<section class="page-hero page-hero-contact">
+  <div class="page-hero-inner">
+    <span class="eyebrow"><span class="eyebrow-line"></span> HERE TO HELP</span>
+    <h1>Let's talk about<br><em>your stay.</em></h1>
+    <p>Ask us about apartments, rates or planning a visit to Tenwek. We would love to hear from you.</p>
+  </div>
+</section>
+<section class="contact-layout section">
+  <div class="contact-panel">
+    <span class="eyebrow">GET IN TOUCH</span>
+    <h2>Real people.<br><em>A warm welcome.</em></h2>
+    <p class="contact-lead">Choose whichever way is easiest for you. Send a message or talk with our team directly.</p>
+    {% if whatsapp_enabled %}<a class="contact-channel" href="{{ whatsapp_link }}" target="_blank" rel="noopener">
+      <span class="channel-icon" aria-hidden="true">↗</span><span><small>WHATSAPP</small><strong>Start a conversation</strong></span><span class="channel-arrow" aria-hidden="true">↗</span>
+    </a>{% endif %}
+    {% if phone %}<a class="contact-channel" href="tel:{{ phone|replace(' ', '') }}">
+      <span class="channel-icon" aria-hidden="true">⌕</span><span><small>PHONE</small><strong>{{ phone }}</strong></span><span class="channel-arrow" aria-hidden="true">↗</span>
+    </a>{% endif %}
+    {% if email %}<a class="contact-channel" href="mailto:{{ email }}">
+      <span class="channel-icon" aria-hidden="true">@</span><span><small>EMAIL</small><strong>{{ email }}</strong></span><span class="channel-arrow" aria-hidden="true">↗</span>
+    </a>{% endif %}
+    <div class="location-card">
+      <span class="eyebrow">OUR LOCATION</span>
+      <p><span class="location-dot"></span>{{ location_text }}</p>
+      <small>Find Lisa Apartments &amp; Airbnb Tenwek on the map.</small>
+      <div class="location-map-wrap">
+        <iframe
+          class="location-map"
+          src="https://maps.google.com/maps?q=-0.7434909%2C35.3589688&amp;z=17&amp;output=embed"
+          title="Map preview of Lisa Apartments and Airbnb Tenwek"
+          loading="lazy"
+          referrerpolicy="no-referrer-when-downgrade"
+          tabindex="-1">
+        </iframe>
+        <a class="location-map-link" href="https://www.google.com/maps/place/Lisa+Appartments+%26+AirBnB+Tenwek/@-0.7434909,35.3589688,17z/data=!3m1!4b1!4m6!3m5!1s0x182b990029315cb1:0xada5c9fe1dec9af9!8m2!3d-0.7434909!4d35.3589688!16s%2Fg%2F11zxjbsx_h?entry=ttu&amp;g_ep=EgoyMDI2MTEyMy4wIKXMDSoASAFQAw%3D%3D" target="_blank" rel="noopener" aria-label="Open Lisa Apartments and Airbnb Tenwek in Google Maps"></a>
+      </div>
+      <a class="location-directions" href="https://www.google.com/maps/place/Lisa+Appartments+%26+AirBnB+Tenwek/@-0.7434909,35.3589688,17z/data=!3m1!4b1!4m6!3m5!1s0x182b990029315cb1:0xada5c9fe1dec9af9!8m2!3d-0.7434909!4d35.3589688!16s%2Fg%2F11zxjbsx_h?entry=ttu&amp;g_ep=EgoyMDI2MTEyMy4wIKXMDSoASAFQAw%3D%3D" target="_blank" rel="noopener">
+        Open map and directions <span aria-hidden="true">↗</span>
+      </a>
+    </div>
+  </div>
+  <form class="booking-form contact-form" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="form-heading">
+      <span class="form-step">SEND A MESSAGE <span>WE'RE LISTENING</span></span>
+      <h2>How can we help?</h2>
+      <p>Leave us a note and we will get back to you.</p>
+    </div>
+    <label for="contact-name">Your name <span class="required-mark">*</span><input id="contact-name" name="name" required autocomplete="name" placeholder="Your name"></label>
+    <label for="contact-phone">Phone or WhatsApp <span class="required-mark">*</span><input id="contact-phone" name="phone" type="tel" required autocomplete="tel" placeholder="How can we reach you?"></label>
+    <label for="contact-message">Your message <span class="required-mark">*</span><textarea id="contact-message" name="message" rows="5" required placeholder="Tell us what you would like to know..."></textarea></label>
+    <button class="btn btn-dark form-submit" type="submit">Send message <span aria-hidden="true">↗</span></button>
+  </form>
+</section>
+{% endblock %}

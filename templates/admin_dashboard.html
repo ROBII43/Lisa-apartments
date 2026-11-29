@@ -1,0 +1,206 @@
+{% extends "base.html" %}
+{% block title %}Admin Dashboard | Lisa Apartments{% endblock %}
+{% block content %}
+<section class="admin-wrap">
+  <div class="admin-top">
+    <div><span class="eyebrow">MANAGEMENT PORTAL</span><h1>Welcome, {{ session.admin_username }}.</h1><p>Manage your stays, website content and guest enquiries from one place.</p></div>
+    <div class="admin-top-actions"><a class="btn btn-outline-dark" href="{{ url_for('home') }}" target="_blank" rel="noopener">View website <span aria-hidden="true">↗</span></a><form method="post" action="{{ url_for('admin_logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-dark">Log out</button></form></div>
+  </div>
+  <nav class="admin-nav" aria-label="Dashboard sections">
+    <a href="#bookings">Bookings <span>{{ pending }} pending</span></a><a href="#apartments">Apartments</a><a href="#enquiries">Enquiries</a><a href="#site-settings">Website content</a><a href="#site-images">Photo galleries</a><a href="#faqs">FAQs</a><a href="#admin-users">Admin accounts</a>
+  </nav>
+  <div class="stats">
+    <div><span>Total booking requests</span><strong>{{ total }}</strong></div>
+    <div><span>Pending requests</span><strong>{{ pending }}</strong></div>
+    <div><span>Active apartment listings</span><strong>{{ apartments|selectattr('is_active')|list|length }}</strong></div>
+    <div><span>Guest enquiries</span><strong>{{ enquiries|length }}</strong></div>
+  </div>
+
+  <section class="admin-panel" id="bookings">
+    <div class="admin-panel-heading"><div><span class="eyebrow">GUEST JOURNEY</span><h2>Booking requests</h2></div><span class="admin-count">{{ bookings|length }} recent</span></div>
+    <div class="table-scroll"><table><thead><tr><th>Guest</th><th>Stay</th><th>Apartment</th><th>Guests</th><th>Contact</th><th>Status</th><th>Update</th></tr></thead><tbody>
+      {% for b in bookings %}
+        <tr>
+          <td><strong>{{ b.guest_name }}</strong></td>
+          <td class="booking-stay">
+            <span><strong>In</strong> {{ b.check_in }} <small>{{ b.check_in_time_display or 'Time not specified' }}</small></span>
+            <span><strong>Out</strong> {{ b.check_out }} <small>{{ b.check_out_time_display or 'Time not specified' }}</small></span>
+          </td>
+          <td>{{ b.apartment_name or 'Any available' }}</td>
+          <td>{{ b.guests }}</td>
+          <td><a href="tel:{{ b.guest_phone|replace(' ', '') }}">{{ b.guest_phone }}</a>{% if b.guest_email %}<br><a href="mailto:{{ b.guest_email }}">{{ b.guest_email }}</a>{% endif %}</td>
+          <td><span class="status status-{{ b.status|lower }}">{{ b.status }}</span></td>
+          <td><form method="post" action="{{ url_for('booking_status', booking_id=b.id) }}" class="inline-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><select name="status" aria-label="Booking status">{% for s in ['Pending','Confirmed','Cancelled','Completed'] %}<option {% if b.status==s %}selected{% endif %}>{{ s }}</option>{% endfor %}</select><button class="small-btn">Save</button></form></td>
+        </tr>
+      {% else %}<tr><td colspan="7" class="table-empty">No booking requests yet.</td></tr>{% endfor %}
+    </tbody></table></div>
+  </section>
+
+  <section class="admin-panel" id="apartments">
+    <div class="admin-panel-heading"><div><span class="eyebrow">YOUR ACCOMMODATION</span><h2>Apartment listings</h2></div><span class="admin-count">{{ apartments|length }} listings</span></div>
+    <p class="admin-panel-note">Add and update property details, rates, amenities and server-stored photo galleries. Listings marked hidden will not appear on the public website.</p>
+    <div class="admin-apartment-grid">
+      {% for a in apartments %}
+        <article class="admin-apartment-card">
+          <div class="admin-apartment-header"><div><h3>{{ a.name }}</h3><span class="status {{ 'status-active' if a.is_active else 'status-hidden' }}">{{ 'Visible on site' if a.is_active else 'Hidden from site' }}</span></div><span class="admin-id">#{{ a.id }}</span></div>
+          <form method="post" action="{{ url_for('update_apartment', apartment_id=a.id) }}" class="admin-edit-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <label>Apartment name<input name="name" value="{{ a.name }}" required maxlength="150"></label>
+            <label>Nightly rate (KSh)<input name="price_per_night" type="number" min="0" step="0.01" value="{{ a.price_per_night }}" required></label>
+            <label class="admin-field-full">Amenities, separated by commas<input name="amenities" value="{{ a.amenities or '' }}" placeholder="Wi-Fi, kitchen, parking"></label>
+            <label class="admin-field-full">Description<textarea name="description" rows="3">{{ a.description or '' }}</textarea></label>
+            <button class="small-btn">Save apartment</button>
+          </form>
+          <div class="admin-gallery-strip">
+            {% for image in a.images %}
+              <div class="admin-gallery-thumb"><img src="{{ url_for('static', filename=image.image_path) }}" alt="{{ a.name }} photo {{ loop.index }}" loading="lazy"><span>Photo {{ loop.index }}</span><form method="post" action="{{ url_for('delete_apartment_image', image_id=image.id) }}" data-confirm="Delete this apartment photo?"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="admin-danger">Remove</button></form></div>
+            {% else %}<p class="gallery-empty-note">No photos yet. Add server-stored images for the apartment slideshow.</p>{% endfor %}
+          </div>
+          <form method="post" enctype="multipart/form-data" action="{{ url_for('upload_apartment_images', apartment_id=a.id) }}" class="admin-upload-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <label>Add apartment photos<input type="file" name="images" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" multiple required></label>
+            <small>JPG, PNG or WebP · up to 8 photos per upload · 8 MB each</small>
+            <button class="small-btn">Upload photos</button>
+          </form>
+          <div class="admin-card-actions">
+            <form method="post" action="{{ url_for('toggle_apartment', apartment_id=a.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-dark">{{ 'Hide listing' if a.is_active else 'Show listing' }}</button></form>
+            <form method="post" action="{{ url_for('delete_apartment', apartment_id=a.id) }}" data-confirm="Delete this apartment? Booking records will be kept."><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="admin-danger">Delete</button></form>
+          </div>
+        </article>
+      {% else %}<div class="table-empty">No apartments have been added yet.</div>{% endfor %}
+    </div>
+    <details class="admin-add-details"><summary><span>Add another apartment</span><span aria-hidden="true">+</span></summary>
+      <form method="post" action="{{ url_for('add_apartment') }}" class="admin-edit-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label>Apartment name<input name="name" maxlength="150" required placeholder="e.g. Garden Suite"></label>
+        <label>Nightly rate (KSh)<input name="price_per_night" type="number" min="0" step="0.01" required placeholder="4500"></label>
+        <label class="admin-field-full">Amenities, separated by commas<input name="amenities" placeholder="Wi-Fi, kitchen, parking"></label>
+        <label class="admin-field-full">Description<textarea name="description" rows="3" placeholder="Describe this apartment for guests."></textarea></label>
+        <button class="btn btn-dark">Add apartment <span aria-hidden="true">↗</span></button>
+      </form>
+    </details>
+  </section>
+
+  <section class="admin-panel" id="enquiries">
+    <div class="admin-panel-heading"><div><span class="eyebrow">GUEST MESSAGES</span><h2>Enquiries</h2></div><span class="admin-count">{{ enquiries|length }} recent</span></div>
+    <div class="admin-enquiry-list">
+      {% for e in enquiries %}
+        <article class="admin-enquiry"><div class="admin-enquiry-head"><div><strong>{{ e.name }}</strong><span>{{ e.created_at }}</span></div><form method="post" action="{{ url_for('delete_enquiry', enquiry_id=e.id) }}" data-confirm="Delete this enquiry?"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="admin-danger">Delete</button></form></div><div class="admin-enquiry-contact"><a href="tel:{{ e.phone|replace(' ', '') }}">{{ e.phone }}</a></div><p>{{ e.message }}</p></article>
+      {% else %}<p class="table-empty">No enquiries received yet.</p>{% endfor %}
+    </div>
+  </section>
+
+  <section class="admin-panel" id="site-settings">
+    <div class="admin-panel-heading"><div><span class="eyebrow">YOUR BRAND, YOUR STORY</span><h2>Website content & business details</h2></div></div>
+    <p class="admin-panel-note">Changes are published to the public website when saved. Leave a contact field blank to hide it.</p>
+    <form method="post" action="{{ url_for('update_settings') }}" class="settings-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <h3>Business details</h3>
+      <div class="admin-edit-form">
+        <label>Business name<input name="business_name" value="{{ settings.business_name }}" maxlength="150" required></label>
+        <label>Location<input name="location_text" value="{{ settings.location_text }}" maxlength="255"></label>
+        <label>Phone<input name="public_phone" type="tel" value="{{ settings.public_phone }}"></label>
+        <label>Email<input name="public_email" type="email" value="{{ settings.public_email }}"></label>
+        <label class="admin-field-full">WhatsApp number<input name="whatsapp_number" value="{{ settings.whatsapp_number }}" placeholder="Country code + number"></label>
+      </div>
+      <h3>Homepage hero</h3>
+      <div class="admin-edit-form">
+        <label>Eyebrow<input name="hero_eyebrow" value="{{ settings.hero_eyebrow }}"></label>
+        <label>Main heading<input name="hero_title_first" value="{{ settings.hero_title_first }}"></label>
+        <label>Emphasized heading<input name="hero_title_second" value="{{ settings.hero_title_second }}"></label>
+        <label class="admin-field-full">Intro text<textarea name="hero_subtitle" rows="2">{{ settings.hero_subtitle }}</textarea></label>
+      </div>
+      <h3>Homepage welcome section</h3>
+      <div class="admin-edit-form">
+        <label>Heading line one<input name="welcome_title_first" value="{{ settings.welcome_title_first }}"></label>
+        <label>Emphasized heading line<input name="welcome_title_second" value="{{ settings.welcome_title_second }}"></label>
+        <label class="admin-field-full">Lead text<textarea name="welcome_text" rows="2">{{ settings.welcome_text }}</textarea></label>
+        <label class="admin-field-full">Supporting text<textarea name="welcome_detail" rows="3">{{ settings.welcome_detail }}</textarea></label>
+      </div>
+      <h3>Homepage feature & closing callout</h3>
+      <div class="admin-edit-form">
+        <label>Feature heading line one<input name="experience_title_first" value="{{ settings.experience_title_first }}"></label>
+        <label>Emphasized feature heading<input name="experience_title_second" value="{{ settings.experience_title_second }}"></label>
+        <label class="admin-field-full">Feature text<textarea name="experience_text" rows="2">{{ settings.experience_text }}</textarea></label>
+        <label>Closing heading line one<input name="closing_title_first" value="{{ settings.closing_title_first }}"></label>
+        <label>Emphasized closing heading<input name="closing_title_second" value="{{ settings.closing_title_second }}"></label>
+        <label class="admin-field-full">Closing text<textarea name="closing_text" rows="2">{{ settings.closing_text }}</textarea></label>
+      </div>
+      <button class="btn btn-dark">Save website content <span aria-hidden="true">↗</span></button>
+    </form>
+  </section>
+
+  <section class="admin-panel" id="site-images">
+    <div class="admin-panel-heading"><div><span class="eyebrow">YOUR PHOTOGRAPHY</span><h2>Homepage photo galleries</h2></div></div>
+    <p class="admin-panel-note">Upload photos from your computer. They are saved on this server and appear as automatic slideshows; slide count follows the number of photos in each gallery.</p>
+    <div class="site-gallery-grid">
+      {% for section, title in [('hero', 'Homepage hero'), ('experience', 'Experience section')] %}
+        <article class="site-gallery-card">
+          <div class="site-gallery-heading"><h3>{{ title }}</h3><span>{{ site_images[section]|length }} photo(s)</span></div>
+          <form method="post" enctype="multipart/form-data" action="{{ url_for('upload_site_images', section=section) }}" class="admin-upload-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <label>Choose photos<input type="file" name="images" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" multiple required></label>
+            <small>JPG, PNG or WebP · up to 8 photos per upload · 8 MB each</small>
+            <button class="small-btn">Upload to {{ title|lower }}</button>
+          </form>
+          <div class="admin-gallery-strip">
+            {% for image in site_images[section] %}
+              <div class="admin-gallery-thumb"><img src="{{ url_for('static', filename=image.image_path) }}" alt="{{ title }} photo {{ loop.index }}" loading="lazy"><span>Slide {{ loop.index }}</span><form method="post" action="{{ url_for('delete_site_image', image_id=image.id) }}" data-confirm="Delete this homepage photo?"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="admin-danger">Remove</button></form></div>
+            {% else %}<p class="gallery-empty-note">No photos uploaded yet.</p>{% endfor %}
+          </div>
+        </article>
+      {% endfor %}
+    </div>
+  </section>
+
+  <section class="admin-panel" id="faqs">
+    <div class="admin-panel-heading"><div><span class="eyebrow">HELP YOUR GUESTS</span><h2>Frequently asked questions</h2></div><span class="admin-count">{{ faqs|length }} active on site</span></div>
+    <p class="admin-panel-note">Active questions appear on the homepage. Update their order with the display number.</p>
+    <div class="admin-faq-grid">
+      {% for faq in all_faqs %}
+        <article class="admin-faq-card">
+          <form method="post" action="{{ url_for('update_faq', faq_id=faq.id) }}" class="admin-edit-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <label class="admin-field-full">Question<input name="question" value="{{ faq.question }}" maxlength="255" required></label>
+            <label class="admin-field-full">Answer<textarea name="answer" rows="3" required>{{ faq.answer }}</textarea></label>
+            <label>Display order<input name="sort_order" type="number" value="{{ faq.sort_order }}"></label>
+            <label class="checkbox-label"><input type="checkbox" name="is_active" {% if faq.is_active %}checked{% endif %}> Show on website</label>
+            <div class="admin-card-actions admin-field-full"><button class="small-btn">Save FAQ</button></div>
+          </form>
+          <form method="post" action="{{ url_for('delete_faq', faq_id=faq.id) }}" data-confirm="Delete this FAQ?"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="admin-danger">Delete FAQ</button></form>
+        </article>
+      {% else %}<p class="table-empty">No FAQs have been added.</p>{% endfor %}
+    </div>
+    <details class="admin-add-details"><summary><span>Add a question</span><span aria-hidden="true">+</span></summary>
+      <form method="post" action="{{ url_for('add_faq') }}" class="admin-edit-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label class="admin-field-full">Question<input name="question" maxlength="255" required></label>
+        <label class="admin-field-full">Answer<textarea name="answer" rows="3" required></textarea></label>
+        <label>Display order<input name="sort_order" type="number" value="0"></label>
+        <button class="btn btn-dark">Add FAQ</button>
+      </form>
+    </details>
+  </section>
+
+  <section class="admin-panel" id="admin-users">
+    <div class="admin-panel-heading"><div><span class="eyebrow">TEAM ACCESS</span><h2>Admin accounts</h2></div><span class="admin-count">{{ admins|length }} accounts</span></div>
+    <p class="admin-panel-note">Only give dashboard access to trusted team members. Passwords must be at least 12 characters.</p>
+    <div class="admin-users-list">
+      {% for admin in admins %}
+        <article class="admin-user-card"><div class="admin-user-head"><div><strong>{{ admin.username }}</strong><span>{{ 'Your account' if admin.id == session.admin_id else 'Administrator' }} · {{ admin.created_at }}</span></div>{% if admin.id == session.admin_id %}<span class="status status-active">Signed in</span>{% endif %}</div>
+          <form method="post" action="{{ url_for('update_admin_password', admin_id=admin.id) }}" class="admin-password-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><label>Set new password<input type="password" name="password" minlength="12" required autocomplete="new-password" placeholder="At least 12 characters"></label><button class="small-btn">Update password</button></form>
+          {% if admin.id != session.admin_id %}<form method="post" action="{{ url_for('delete_admin_user', admin_id=admin.id) }}" data-confirm="Delete this admin account?"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="admin-danger">Remove account</button></form>{% endif %}
+        </article>
+      {% endfor %}
+    </div>
+    <details class="admin-add-details"><summary><span>Add an admin account</span><span aria-hidden="true">+</span></summary>
+      <form method="post" action="{{ url_for('add_admin_user') }}" class="admin-edit-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label>Username<input name="username" minlength="3" maxlength="80" required autocomplete="username"></label>
+        <label>Password<input type="password" name="password" minlength="12" required autocomplete="new-password"></label>
+        <button class="btn btn-dark">Create admin account</button>
+      </form>
+    </details>
+  </section>
+</section>
+{% endblock %}

@@ -1,0 +1,122 @@
+{% extends "base.html" %}
+{% block title %}Lisa Apartments & Airbnb Tenwek | A stay that feels like home{% endblock %}
+{% block description %}Find a comfortable apartment for your visit to Tenwek, Bomet County. Explore Lisa Apartments and send a booking enquiry directly to our team.{% endblock %}
+{% block content %}
+<section class="home-hero">
+  {% if hero_images %}
+    <div class="image-carousel hero-carousel" data-carousel data-interval="6000" role="region" aria-roledescription="carousel" aria-label="Lisa Apartments hero photos">
+      {% for image in hero_images %}
+        <img class="hero-image carousel-slide{% if loop.first %} is-active{% endif %}" src="{{ url_for('static', filename=image.image_path) }}" alt="Lisa Apartments homepage photo {{ loop.index }}" {% if not loop.first %}aria-hidden="true"{% endif %}>
+      {% endfor %}
+      {% if hero_images|length > 1 %}
+        <div class="carousel-controls carousel-controls-hero">
+          <button type="button" data-carousel-prev aria-label="Previous homepage photo">←</button>
+          <div class="carousel-indicators">{% for image in hero_images %}<button type="button" data-slide-to="{{ loop.index0 }}" aria-label="Show homepage photo {{ loop.index }}" {% if loop.first %}aria-current="true"{% endif %}></button>{% endfor %}</div>
+          <button type="button" data-carousel-next aria-label="Next homepage photo">→</button>
+        </div>
+      {% endif %}
+    </div>
+  {% else %}
+    <div class="hero-placeholder" aria-hidden="true"></div>
+  {% endif %}
+  <div class="hero-wash"></div>
+  <div class="hero-content">
+    <span class="eyebrow eyebrow-light"><span class="eyebrow-line"></span> {{ settings.hero_eyebrow }}</span>
+    <h1>{{ settings.hero_title_first }}<br><em>{{ settings.hero_title_second }}</em></h1>
+    <p>{{ settings.hero_subtitle }}</p>
+    <div class="hero-actions">
+      <a class="btn btn-gold" href="{{ url_for('apartments_page') }}">Explore our apartments <span aria-hidden="true">↗</span></a>
+      <a class="hero-secondary" href="{{ url_for('contact') }}">Have a question? <span>Get in touch</span></a>
+    </div>
+  </div>
+  <div class="hero-location"><span class="location-dot"></span> TENWEK <span class="hero-location-divider">/</span> BOMET COUNTY, KENYA</div>
+  <a class="hero-scroll" href="#welcome"><span></span> SCROLL TO EXPLORE</a>
+</section>
+
+<section class="welcome-section section" id="welcome">
+  <div class="welcome-overline"><span class="eyebrow">WELCOME TO LISA</span><span class="welcome-index">01 <i>/</i> A PLACE TO UNWIND</span></div>
+  <div class="welcome-copy">
+    <h2>{{ settings.welcome_title_first }}<br><em>{{ settings.welcome_title_second }}</em></h2>
+    <div class="welcome-description">
+      <p class="lead">{{ settings.welcome_text }}</p>
+      <p>{{ settings.welcome_detail }}</p>
+      <a class="text-link" href="{{ url_for('apartments_page') }}">Get to know our apartments <span aria-hidden="true">↗</span></a>
+    </div>
+  </div>
+  <div class="welcome-stamp" aria-hidden="true"><span>YOUR STAY</span><strong>starts<br>here</strong><i>✳</i></div>
+</section>
+
+<section class="featured-section section">
+  <div class="section-heading">
+    <div><span class="eyebrow">A PLACE FOR YOUR PLANS</span><h2>Find your kind<br>of <em>comfortable.</em></h2></div>
+    <div class="section-heading-aside"><p>Take a look through our available spaces and find the right fit for your visit.</p><a class="text-link" href="{{ url_for('apartments_page') }}">View all apartments <span aria-hidden="true">↗</span></a></div>
+  </div>
+  <div class="apartment-grid">
+    {% for a in apartments %}
+      {% include "_apartment_card.html" %}
+    {% else %}
+      <article class="empty-card">
+        <div class="empty-mark" aria-hidden="true">L</div>
+        <span class="eyebrow">A LITTLE MORE TO COME</span>
+        <h3>Apartment details are on their way.</h3>
+        <p>Get in touch with our team to ask about current availability and rates.</p>
+        <a class="text-link" href="{{ url_for('contact') }}">Ask us directly <span aria-hidden="true">↗</span></a>
+      </article>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="experience-section">
+  {% if experience_images %}
+    <div class="image-carousel experience-gallery" data-carousel data-interval="6500" role="region" aria-roledescription="carousel" aria-label="Lisa Apartments experience photos">
+      {% for image in experience_images %}
+        <img class="experience-photo carousel-slide{% if loop.first %} is-active{% endif %}" src="{{ url_for('static', filename=image.image_path) }}" alt="Lisa Apartments experience photo {{ loop.index }}" loading="lazy" {% if not loop.first %}aria-hidden="true"{% endif %}>
+      {% endfor %}
+      {% if experience_images|length > 1 %}
+        <div class="carousel-controls carousel-controls-feature">
+          <button type="button" data-carousel-prev aria-label="Previous experience photo">←</button>
+          <div class="carousel-indicators">{% for image in experience_images %}<button type="button" data-slide-to="{{ loop.index0 }}" aria-label="Show experience photo {{ loop.index }}" {% if loop.first %}aria-current="true"{% endif %}></button>{% endfor %}</div>
+          <button type="button" data-carousel-next aria-label="Next experience photo">→</button>
+        </div>
+      {% endif %}
+    </div>
+  {% else %}
+    <div class="experience-photo-placeholder" aria-hidden="true"><span>L</span></div>
+  {% endif %}
+  <div class="experience-copy">
+    <span class="eyebrow eyebrow-light">THE LISA EXPERIENCE</span>
+    <h2>{{ settings.experience_title_first }}<br><em>{{ settings.experience_title_second }}</em></h2>
+    <p>{{ settings.experience_text }}</p>
+    <a class="btn btn-outline" href="{{ url_for('contact') }}">Talk to our team <span aria-hidden="true">↗</span></a>
+    <span class="experience-note">A thoughtful stay, at your own pace.</span>
+  </div>
+</section>
+
+<section class="how-section section">
+  <div class="how-heading"><span class="eyebrow">SIMPLE FROM THE START</span><h2>Your stay, in <em>three steps.</em></h2><p>No payment is taken online. Your request is an enquiry, and our team will confirm the details with you.</p></div>
+  <div class="steps-grid">
+    <article class="step-card"><span class="step-number">01</span><div class="step-icon" aria-hidden="true">⌕</div><h3>Find your space</h3><p>Browse the apartments and see the details and rates currently listed.</p></article>
+    <article class="step-card"><span class="step-number">02</span><div class="step-icon" aria-hidden="true">↗</div><h3>Send a request</h3><p>Share your dates and a few details so our team can understand your plans.</p></article>
+    <article class="step-card"><span class="step-number">03</span><div class="step-icon" aria-hidden="true">✳</div><h3>Confirm together</h3><p>We will contact you to discuss availability and confirm your stay.</p></article>
+  </div>
+</section>
+
+<section class="faq-section">
+  <div class="faq-intro"><span class="eyebrow">GOOD TO KNOW</span><h2>A few things<br>you might <em>wonder.</em></h2><p>Need something else? Our team is happy to help.</p><a class="text-link" href="{{ url_for('contact') }}">Ask us a question <span aria-hidden="true">↗</span></a></div>
+  <div class="faq-list">
+    {% for faq in faqs %}
+      <details><summary>{{ faq.question }}<span aria-hidden="true">+</span></summary><p>{{ faq.answer }}</p></details>
+    {% else %}
+      <p class="faq-empty">Contact us directly and our team will be happy to answer your questions.</p>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="closing-cta">
+  <div class="closing-ornament" aria-hidden="true">L</div>
+  <span class="eyebrow eyebrow-light">YOUR TENWEK STAY STARTS HERE</span>
+  <h2>{{ settings.closing_title_first }}<br><em>{{ settings.closing_title_second }}</em></h2>
+  <p>{{ settings.closing_text }}</p>
+  <a class="btn btn-gold" href="{{ url_for('book') }}">Send a stay enquiry <span aria-hidden="true">↗</span></a>
+</section>
+{% endblock %}

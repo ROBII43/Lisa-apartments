@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Our Apartments | Lisa Apartments & Airbnb Tenwek{% endblock %}
+{% block description %}Browse available stays at Lisa Apartments in Tenwek, Bomet County. View apartment details and rates, then send a direct booking enquiry.{% endblock %}
+{% block content %}
+<section class="page-hero page-hero-apartments">
+  <div class="page-hero-inner">
+    <span class="eyebrow"><span class="eyebrow-line"></span> FIND YOUR PLACE IN TENWEK</span>
+    <h1>Spaces to <em>settle in.</em></h1>
+    <p>Explore the apartments currently available and find a comfortable fit for your visit.</p>
+    <div class="page-hero-meta"><span><span class="location-dot"></span> BOMET COUNTY, KENYA</span><span>{{ apartments|length }} {% if apartments|length == 1 %}SPACE{% else %}SPACES{% endif %} TO EXPLORE</span></div>
+  </div>
+</section>
+<section class="listing-section section">
+  <div class="listing-intro"><div><span class="eyebrow">OUR COLLECTION</span><h2>Considered comfort,<br><em>one stay at a time.</em></h2></div><p>Rates and details shown are provided by our team. Send an enquiry to confirm availability for your dates.</p></div>
+  <div class="apartment-grid">
+    {% for a in apartments %}
+      {% include "_apartment_card.html" %}
+    {% else %}
+      <div class="empty-card">
+        <div class="empty-mark" aria-hidden="true">L</div>
+        <span class="eyebrow">UPDATING OUR COLLECTION</span>
+        <h3>Apartment details are coming soon.</h3>
+        <p>Contact us directly and we will be glad to answer your questions about available stays.</p>
+        <a class="btn btn-dark" href="{{ url_for('contact') }}">Contact our team <span aria-hidden="true">↗</span></a>
+      </div>
+    {% endfor %}
+  </div>
+</section>
+<section class="listing-note">
+  <span class="listing-note-mark" aria-hidden="true">i</span>
+  <p><strong>A quick note about booking</strong><br>Sending a request does not confirm a reservation. Our team will check availability and contact you to confirm the details.</p>
+  <a class="text-link" href="{{ url_for('book') }}">How it works <span aria-hidden="true">↗</span></a>
+</section>
+{% endblock %}

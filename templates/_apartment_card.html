@@ -1,0 +1,38 @@
+<article class="apartment-card">
+  <div class="apartment-card-image">
+    {% if a.images %}
+      <div class="image-carousel apartment-carousel" data-carousel data-interval="5500" role="region" aria-roledescription="carousel" aria-label="{{ a.name }} photos">
+        {% for image in a.images %}
+          <img class="carousel-slide{% if loop.first %} is-active{% endif %}" src="{{ url_for('static', filename=image.image_path) }}" alt="{{ a.name }} photo {{ loop.index }}" loading="lazy" {% if not loop.first %}aria-hidden="true"{% endif %}>
+        {% endfor %}
+        {% if a.images|length > 1 %}
+          <div class="carousel-controls carousel-controls-card">
+            <button type="button" data-carousel-prev aria-label="Previous {{ a.name }} photo">←</button>
+            <div class="carousel-indicators">{% for image in a.images %}<button type="button" data-slide-to="{{ loop.index0 }}" aria-label="Show {{ a.name }} photo {{ loop.index }}" {% if loop.first %}aria-current="true"{% endif %}></button>{% endfor %}</div>
+            <button type="button" data-carousel-next aria-label="Next {{ a.name }} photo">→</button>
+          </div>
+        {% endif %}
+      </div>
+    {% else %}
+      <div class="apartment-photo-placeholder" aria-hidden="true"><span>L</span><small>PHOTO GALLERY</small></div>
+    {% endif %}
+    <span class="image-label">TENWEK, KENYA</span>
+    <a class="image-arrow" href="{{ url_for('book', apartment_id=a.id) }}" aria-label="Enquire about {{ a.name }}">↗</a>
+  </div>
+  <div class="apartment-info">
+    <div class="apartment-title-row">
+      <div><span class="eyebrow">A PLACE TO STAY</span><h3>{{ a.name }}</h3></div>
+      {% if a.price_per_night %}<div class="price-tag"><strong>KSh {{ "{:,.0f}".format(a.price_per_night) }}</strong><span>per night</span></div>{% endif %}
+    </div>
+    <p class="apartment-description">{{ a.description or 'A thoughtfully prepared space for a comfortable stay in Tenwek.' }}</p>
+    {% if a.amenities %}
+      <ul class="amenity-list">
+        {% for amenity in a.amenities.split(',') %}
+          {% if amenity.strip() %}<li>{{ amenity.strip() }}</li>{% endif %}
+        {% endfor %}
+      </ul>
+    {% endif %}
+    {% if not a.price_per_night %}<p class="rate-note">Ask us for current rates</p>{% endif %}
+    <a class="card-link" href="{{ url_for('book', apartment_id=a.id) }}">Enquire about this apartment <span aria-hidden="true">↗</span></a>
+  </div>
+</article>

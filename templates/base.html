@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#382416">
+  <meta name="description" content="{% block description %}A welcoming place to relax, recharge and feel at home in Tenwek, Bomet County.{% endblock %}">
+  <title>{% block title %}Lisa Apartments & Airbnb Tenwek{% endblock %}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+  <div class="topbar">
+    <div class="topbar-inner">
+      <span class="topbar-location"><span class="location-dot"></span>{{ location_text }}</span>
+      <a href="{{ whatsapp_link }}" {% if whatsapp_enabled %}target="_blank" rel="noopener"{% endif %}>Questions about your stay? <strong>Talk to our team <span aria-hidden="true">↗</span></strong></a>
+    </div>
+  </div>
+  <header class="site-header">
+    <a class="brand" href="{{ url_for('home') }}" aria-label="{{ business_name }} home">
+      <span class="brand-mark">L</span>
+      <span class="brand-copy">LISA <small>APARTMENTS & AIRBNB</small></span>
+    </a>
+    <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="main-nav" aria-label="Open navigation">
+      <span></span><span></span>
+    </button>
+    <nav id="main-nav" class="main-nav" aria-label="Main navigation">
+      <a href="{{ url_for('home') }}" {% if request.endpoint == 'home' %}aria-current="page"{% endif %}>Home</a>
+      <a href="{{ url_for('apartments_page') }}" {% if request.endpoint == 'apartments_page' %}aria-current="page"{% endif %}>Apartments</a>
+      <a href="{{ url_for('contact') }}" {% if request.endpoint == 'contact' %}aria-current="page"{% endif %}>Contact</a>
+      <a class="nav-cta" href="{{ url_for('book') }}">Plan your stay <span aria-hidden="true">↗</span></a>
+    </nav>
+  </header>
+
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+      <div class="flash-wrap" role="status" aria-live="polite">
+        {% for category, message in messages %}
+          <div class="flash {{ category }}">{{ message }}</div>
+        {% endfor %}
+      </div>
+    {% endif %}
+  {% endwith %}
+
+  <main>{% block content %}{% endblock %}</main>
+
+  <footer class="footer">
+    <div class="footer-main">
+      <div class="footer-brand-block">
+        <a class="brand footer-brand" href="{{ url_for('home') }}">
+          <span class="brand-mark">L</span>
+          <span class="brand-copy">LISA <small>APARTMENTS & AIRBNB</small></span>
+        </a>
+        <p>A welcoming place to relax, recharge and feel at home in Tenwek.</p>
+        <a class="footer-chat" href="{{ whatsapp_link }}" {% if whatsapp_enabled %}target="_blank" rel="noopener"{% endif %}>Start a conversation <span aria-hidden="true">↗</span></a>
+      </div>
+      <div class="footer-links">
+        <strong>Explore</strong>
+        <a href="{{ url_for('apartments_page') }}">Our apartments</a>
+        <a href="{{ url_for('book') }}">Request a stay</a>
+        <a href="{{ url_for('contact') }}">Contact us</a>
+      </div>
+      <div class="footer-links footer-contact">
+        <strong>Find us</strong>
+        <span>{{ location_text }}</span>
+        {% if phone %}<a href="tel:{{ phone|replace(' ', '') }}">{{ phone }}</a>{% endif %}
+        {% if email %}<a href="mailto:{{ email }}">{{ email }}</a>{% endif %}
+      </div>
+    </div>
+    <div class="footer-bottom">
+      <span>© {{ business_name }}. All rights reserved.</span>
+      <span>Thoughtful stays in Tenwek, Kenya.</span>
+    </div>
+  </footer>
+
+  {% if whatsapp_enabled %}
+    <a class="whatsapp-float" href="{{ whatsapp_link }}" target="_blank" rel="noopener" aria-label="Chat with us on WhatsApp">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.8a8.4 8.4 0 0 1-12.4 7.4L3 20.5l1.3-4.9a8.4 8.4 0 1 1 16.2-3.8Z"/><path d="M8.8 8.2c.2-.5.4-.5.7-.5h.5c.2 0 .4 0 .5.4l.7 1.7c.1.3.1.5-.1.7l-.5.6c-.2.2-.2.4 0 .7.2.4.8 1.2 1.7 1.7.7.4 1.1.5 1.4.4l.8-.9c.2-.2.4-.2.7-.1l1.6.8c.3.1.4.3.4.5 0 .3-.2 1.1-.7 1.5-.5.5-1.2.7-2 .6-.7-.1-1.7-.5-2.8-1.2-1.5-1-2.5-2.3-2.9-3-.4-.8-.8-1.9-.3-2.9Z"/></svg>
+    </a>
+  {% endif %}
+  <script src="{{ url_for('static', filename='js/site.js') }}" defer></script>
+</body>
+</html>
