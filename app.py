@@ -35,6 +35,7 @@ app.config["MAX_CONTENT_LENGTH"] = 70 * 1024 * 1024
 UPLOAD_DIRECTORY = Path(
     os.getenv("UPLOAD_DIRECTORY", str(Path(app.static_folder) / "uploads"))
 ).expanduser().resolve()
+LEGACY_UPLOAD_DIRECTORY = Path(app.static_folder) / "uploads"
 MAX_IMAGE_SIZE = 8 * 1024 * 1024
 MAX_IMAGES_PER_UPLOAD = 8
 
@@ -282,9 +283,12 @@ def prepare_brand_asset(upload, asset_type):
 def remove_uploaded_image(image_path):
     if not re.fullmatch(r"uploads/[a-f0-9]{32}\.(?:jpg|jpeg|png|webp|ico)", image_path):
         raise ValueError("Invalid image path stored in the database.")
-    path = UPLOAD_DIRECTORY / image_path.split("/", 1)[1]
-    if path.is_file():
-        path.unlink()
+    filename = Path(image_path).name
+    for directory in dict.fromkeys((UPLOAD_DIRECTORY, LEGACY_UPLOAD_DIRECTORY)):
+        path = directory / filename
+        if path.is_file():
+            path.unlink()
+            return
 
 
 def uploaded_image_url(image_path):
@@ -300,7 +304,10 @@ app.add_template_global(uploaded_image_url)
 def uploaded_file(filename):
     if not re.fullmatch(r"[a-f0-9]{32}\.(?:jpg|jpeg|png|webp|ico)", filename):
         abort(404)
-    return send_from_directory(UPLOAD_DIRECTORY, filename)
+    for directory in dict.fromkeys((UPLOAD_DIRECTORY, LEGACY_UPLOAD_DIRECTORY)):
+        if (directory / filename).is_file():
+            return send_from_directory(directory, filename)
+    abort(404)
 
 
 @app.route("/")
