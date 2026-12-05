@@ -405,6 +405,19 @@ class CloudinaryImageWorkflowTests(unittest.TestCase):
         self.assertIn(b"#f8f0df", response.data)
         response.close()
 
+    def test_google_verification_file_is_available_at_domain_root(self):
+        response = website.app.test_client().get(
+            "/google054f86b6793087f9.html"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.get_data(as_text=True).strip(),
+            "google-site-verification: google054f86b6793087f9.html",
+        )
+        self.assertEqual(response.mimetype, "text/html")
+        response.close()
+
 
 if __name__ == "__main__":
     unittest.main()

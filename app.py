@@ -712,6 +712,15 @@ def uploaded_file(filename):
     abort(404)
 
 
+@app.route("/google054f86b6793087f9.html")
+def google_site_verification():
+    return send_from_directory(
+        app.static_folder,
+        "google054f86b6793087f9.html",
+        mimetype="text/html",
+    )
+
+
 @app.route("/robots.txt")
 def robots():
     return (
