@@ -21,7 +21,7 @@
     <div class="table-scroll"><table><thead><tr><th>Guest</th><th>Stay</th><th>Apartment</th><th>Guests</th><th>Contact</th><th>Status</th><th>Update</th></tr></thead><tbody>
       {% for b in bookings %}
         <tr>
-          <td><strong>{{ b.guest_name }}</strong></td>
+          <td><strong>{{ b.guest_name }}</strong>{% if b.booking_reference %}<small class="booking-reference">{{ b.booking_reference }}</small>{% endif %}</td>
           <td class="booking-stay">
             <span><strong>In</strong> {{ b.check_in }} <small>{{ b.check_in_time_display or 'Time not specified' }}</small></span>
             <span><strong>Out</strong> {{ b.check_out }} <small>{{ b.check_out_time_display or 'Time not specified' }}</small></span>
@@ -38,7 +38,7 @@
 
   <section class="admin-panel" id="apartments">
     <div class="admin-panel-heading"><div><span class="eyebrow">YOUR ACCOMMODATION</span><h2>Apartment listings</h2></div><span class="admin-count">{{ apartments|length }} listings</span></div>
-    <p class="admin-panel-note">Add and update property details, rates, amenities and server-stored photo galleries. Listings marked hidden will not appear on the public website.</p>
+    <p class="admin-panel-note">Add and update property details, rates, amenities and Cloudinary photo galleries. Listings marked hidden will not appear on the public website.</p>
     <div class="admin-apartment-grid">
       {% for a in apartments %}
         <article class="admin-apartment-card">
@@ -47,19 +47,20 @@
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <label>Apartment name<input name="name" value="{{ a.name }}" required maxlength="150"></label>
             <label>Nightly rate (KSh)<input name="price_per_night" type="number" min="0" step="0.01" value="{{ a.price_per_night }}" required></label>
+            <label>Maximum guests<select name="capacity">{% for n in range(1,21) %}<option value="{{ n }}" {% if a.capacity == n %}selected{% endif %}>{{ n }}</option>{% endfor %}</select></label>
             <label class="admin-field-full">Amenities, separated by commas<input name="amenities" value="{{ a.amenities or '' }}" placeholder="Wi-Fi, kitchen, parking"></label>
             <label class="admin-field-full">Description<textarea name="description" rows="3">{{ a.description or '' }}</textarea></label>
             <button class="small-btn">Save apartment</button>
           </form>
           <div class="admin-gallery-strip">
             {% for image in a.images %}
-              <div class="admin-gallery-thumb"><img src="{{ uploaded_image_url(image.image_path) }}" alt="{{ a.name }} photo {{ loop.index }}" loading="lazy"><span>Photo {{ loop.index }}</span><form method="post" action="{{ url_for('delete_apartment_image', image_id=image.id) }}" data-confirm="Delete this apartment photo?"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="admin-danger">Remove</button></form></div>
-            {% else %}<p class="gallery-empty-note">No photos yet. Add server-stored images for the apartment slideshow.</p>{% endfor %}
+              <div class="admin-gallery-thumb"><img src="{{ uploaded_image_url(image.image_path, width=240, height=160, crop='fill') }}" alt="{{ a.name }} apartment in Tenwek, Bomet County — photo {{ loop.index }}" width="240" height="160" loading="lazy" decoding="async" onerror="this.onerror=null;this.src='{{ url_for('static', filename='images/image-fallback.svg') }}'"><span>Photo {{ loop.index }}</span><form method="post" enctype="multipart/form-data" action="{{ url_for('replace_uploaded_image', image_kind='apartment', image_id=image.id) }}" class="admin-replace-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="file" name="image" accept=".jpg,.jpeg,.png,.webp,.gif,.avif,image/jpeg,image/png,image/webp,image/gif,image/avif" aria-label="Select replacement photo" required><button class="small-btn">Replace</button></form><form method="post" action="{{ url_for('delete_apartment_image', image_id=image.id) }}" data-confirm="Delete this apartment photo?"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="admin-danger">Remove</button></form></div>
+            {% else %}<p class="gallery-empty-note">No photos yet. Upload images to Cloudinary for the apartment slideshow.</p>{% endfor %}
           </div>
           <form method="post" enctype="multipart/form-data" action="{{ url_for('upload_apartment_images', apartment_id=a.id) }}" class="admin-upload-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <label>Add apartment photos<input type="file" name="images" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" multiple required></label>
-            <small>JPG, PNG or WebP · up to 8 photos per upload · 8 MB each</small>
+            <label>Add apartment photos<input type="file" name="images" accept=".jpg,.jpeg,.png,.webp,.gif,.avif,image/jpeg,image/png,image/webp,image/gif,image/avif" multiple required></label>
+            <small>JPG, PNG, WebP, GIF or AVIF · up to 8 photos per upload · 8 MB each</small>
             <button class="small-btn">Upload photos</button>
           </form>
           <div class="admin-card-actions">
@@ -74,6 +75,7 @@
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <label>Apartment name<input name="name" maxlength="150" required placeholder="e.g. Garden Suite"></label>
         <label>Nightly rate (KSh)<input name="price_per_night" type="number" min="0" step="0.01" required placeholder="4500"></label>
+        <label>Maximum guests<select name="capacity">{% for n in range(1,21) %}<option value="{{ n }}">{{ n }}</option>{% endfor %}</select></label>
         <label class="admin-field-full">Amenities, separated by commas<input name="amenities" placeholder="Wi-Fi, kitchen, parking"></label>
         <label class="admin-field-full">Description<textarea name="description" rows="3" placeholder="Describe this apartment for guests."></textarea></label>
         <button class="btn btn-dark">Add apartment <span aria-hidden="true">↗</span></button>
@@ -96,22 +98,22 @@
     <form method="post" enctype="multipart/form-data" action="{{ url_for('update_brand_assets') }}" class="brand-assets-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <h3>Logo & favicon</h3>
-      <p class="admin-panel-note">Upload either or both images. Leaving a file field empty keeps its current image.</p>
+      <p class="admin-panel-note">Upload either or both images to Cloudinary. Leaving a file field empty keeps its current image.</p>
       <div class="brand-asset-grid">
         <div class="brand-asset-card">
           <strong>Website logo</strong>
           {% if settings.logo_image_path %}
-            <img class="brand-asset-preview logo-asset-preview" src="{{ uploaded_image_url(settings.logo_image_path) }}" alt="Current website logo">
+            <img class="brand-asset-preview logo-asset-preview" src="{{ uploaded_image_url(settings.logo_image_path, width=360) }}" alt="Lisa Apartments website logo" width="360" height="115" loading="lazy" decoding="async" onerror="this.onerror=null;this.src='{{ url_for('static', filename='images/image-fallback.svg') }}'">
           {% else %}
             <div class="brand-asset-preview brand-asset-empty">No logo uploaded</div>
           {% endif %}
-          <label>Choose logo<input type="file" name="logo_file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"></label>
-          <small>JPG, PNG or WebP · 8 MB maximum</small>
+          <label>Choose logo<input type="file" name="logo_file" accept=".jpg,.jpeg,.png,.webp,.gif,.avif,image/jpeg,image/png,image/webp,image/gif,image/avif"></label>
+          <small>JPG, PNG, WebP, GIF or AVIF · 8 MB maximum</small>
         </div>
         <div class="brand-asset-card">
           <strong>Browser favicon</strong>
           {% if settings.favicon_image_path %}
-            <img class="brand-asset-preview favicon-asset-preview" src="{{ uploaded_image_url(settings.favicon_image_path) }}" alt="Current browser favicon">
+            <img class="brand-asset-preview favicon-asset-preview" src="{{ uploaded_image_url(settings.favicon_image_path) }}" alt="Lisa Apartments browser favicon" width="72" height="72" loading="lazy" decoding="async" onerror="this.onerror=null;this.src='{{ url_for('static', filename='images/image-fallback.svg') }}'">
           {% else %}
             <div class="brand-asset-preview brand-asset-empty">No favicon uploaded</div>
           {% endif %}
@@ -121,6 +123,18 @@
       </div>
       <button class="btn btn-dark">Upload brand assets <span aria-hidden="true">↗</span></button>
     </form>
+    <div class="brand-remove-actions">
+      {% if settings.logo_image_path %}
+        <form method="post" action="{{ url_for('delete_brand_asset', asset_type='logo') }}" data-confirm="Delete the current website logo?">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="admin-danger">Remove logo</button>
+        </form>
+      {% endif %}
+      {% if settings.favicon_image_path %}
+        <form method="post" action="{{ url_for('delete_brand_asset', asset_type='favicon') }}" data-confirm="Delete the current favicon?">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="admin-danger">Remove favicon</button>
+        </form>
+      {% endif %}
+    </div>
     <form method="post" action="{{ url_for('update_settings') }}" class="settings-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <h3>Business details</h3>
@@ -160,20 +174,20 @@
 
   <section class="admin-panel" id="site-images">
     <div class="admin-panel-heading"><div><span class="eyebrow">YOUR PHOTOGRAPHY</span><h2>Homepage photo galleries</h2></div></div>
-    <p class="admin-panel-note">Upload photos from your computer. They are saved on this server and appear as automatic slideshows; slide count follows the number of photos in each gallery.</p>
+    <p class="admin-panel-note">Photos are stored in Cloudinary and appear as automatic slideshows; slide count follows the number of photos in each gallery.</p>
     <div class="site-gallery-grid">
       {% for section, title in [('hero', 'Homepage hero'), ('experience', 'Experience section')] %}
         <article class="site-gallery-card">
           <div class="site-gallery-heading"><h3>{{ title }}</h3><span>{{ site_images[section]|length }} photo(s)</span></div>
           <form method="post" enctype="multipart/form-data" action="{{ url_for('upload_site_images', section=section) }}" class="admin-upload-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <label>Choose photos<input type="file" name="images" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" multiple required></label>
-            <small>JPG, PNG or WebP · up to 8 photos per upload · 8 MB each</small>
+            <label>Choose photos<input type="file" name="images" accept=".jpg,.jpeg,.png,.webp,.gif,.avif,image/jpeg,image/png,image/webp,image/gif,image/avif" multiple required></label>
+            <small>JPG, PNG, WebP, GIF or AVIF · up to 8 photos per upload · 8 MB each</small>
             <button class="small-btn">Upload to {{ title|lower }}</button>
           </form>
           <div class="admin-gallery-strip">
             {% for image in site_images[section] %}
-              <div class="admin-gallery-thumb"><img src="{{ uploaded_image_url(image.image_path) }}" alt="{{ title }} photo {{ loop.index }}" loading="lazy"><span>Slide {{ loop.index }}</span><form method="post" action="{{ url_for('delete_site_image', image_id=image.id) }}" data-confirm="Delete this homepage photo?"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="admin-danger">Remove</button></form></div>
+              <div class="admin-gallery-thumb"><img src="{{ uploaded_image_url(image.image_path, width=240, height=160, crop='fill') }}" alt="{{ title }} at Lisa Apartments in Tenwek — photo {{ loop.index }}" width="240" height="160" loading="lazy" decoding="async" onerror="this.onerror=null;this.src='{{ url_for('static', filename='images/image-fallback.svg') }}'"><span>Slide {{ loop.index }}</span><form method="post" enctype="multipart/form-data" action="{{ url_for('replace_uploaded_image', image_kind='site', image_id=image.id) }}" class="admin-replace-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="file" name="image" accept=".jpg,.jpeg,.png,.webp,.gif,.avif,image/jpeg,image/png,image/webp,image/gif,image/avif" aria-label="Select replacement photo" required><button class="small-btn">Replace</button></form><form method="post" action="{{ url_for('delete_site_image', image_id=image.id) }}" data-confirm="Delete this homepage photo?" ><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="admin-danger">Remove</button></form></div>
             {% else %}<p class="gallery-empty-note">No photos uploaded yet.</p>{% endfor %}
           </div>
         </article>

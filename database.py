@@ -97,6 +97,54 @@ def ensure_schema():
                     f"ALTER TABLE bookings ADD COLUMN {column} TIME NULL"
                 )
 
+        cursor.execute("SHOW COLUMNS FROM apartments LIKE 'capacity'")
+        if cursor.fetchone() is None:
+            cursor.execute(
+                "ALTER TABLE apartments ADD COLUMN capacity INT NOT NULL DEFAULT 1"
+            )
+
+        cursor.execute("SHOW COLUMNS FROM bookings LIKE 'booking_reference'")
+        if cursor.fetchone() is None:
+            cursor.execute(
+                "ALTER TABLE bookings ADD COLUMN booking_reference VARCHAR(20) NULL"
+            )
+            cursor.execute(
+                "SELECT id FROM bookings "
+                "WHERE booking_reference IS NULL OR booking_reference=''"
+            )
+            missing = cursor.fetchall()
+            for (booking_id,) in missing:
+                cursor.execute(
+                    "UPDATE bookings "
+                    "SET booking_reference=%s "
+                    "WHERE id=%s",
+                    (f"LISA-{booking_id:06d}", booking_id),
+                )
+            cursor.execute(
+                "ALTER TABLE bookings "
+                "MODIFY COLUMN booking_reference VARCHAR(20) NOT NULL"
+            )
+            cursor.execute(
+                "SHOW INDEX FROM bookings WHERE Key_name='idx_bookings_reference'"
+            )
+            if cursor.fetchone() is None:
+                cursor.execute(
+                    "CREATE UNIQUE INDEX idx_bookings_reference "
+                    "ON bookings (booking_reference)"
+                )
+
+        for table, column in (
+            ("site_images", "public_id"),
+            ("apartment_images", "public_id"),
+        ):
+            cursor.execute(
+                f"SHOW COLUMNS FROM `{table}` LIKE '{column}'"
+            )
+            if cursor.fetchone() is None:
+                cursor.execute(
+                    f"ALTER TABLE `{table}` ADD COLUMN `{column}` VARCHAR(255) NULL"
+                )
+
         cursor.execute(
             "INSERT IGNORE INTO site_settings "
             "(setting_key, setting_value) "

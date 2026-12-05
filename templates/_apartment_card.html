@@ -3,7 +3,7 @@
     {% if a.images %}
       <div class="image-carousel apartment-carousel" data-carousel data-interval="5500" role="region" aria-roledescription="carousel" aria-label="{{ a.name }} photos">
         {% for image in a.images %}
-          <img class="carousel-slide{% if loop.first %} is-active{% endif %}" src="{{ uploaded_image_url(image.image_path) }}" alt="{{ a.name }} photo {{ loop.index }}" loading="lazy" {% if not loop.first %}aria-hidden="true"{% endif %}>
+          <img class="carousel-slide{% if loop.first %} is-active{% endif %}" src="{{ uploaded_image_url(image.image_path, width=960, height=640, crop='fill') }}" alt="{{ a.name }} apartment in Tenwek, Bomet County — photo {{ loop.index }}" width="960" height="640" loading="lazy" decoding="async" onerror="this.onerror=null;this.src='{{ url_for('static', filename='images/image-fallback.svg') }}'" {% if not loop.first %}aria-hidden="true"{% endif %}>
         {% endfor %}
         {% if a.images|length > 1 %}
           <div class="carousel-controls carousel-controls-card">
@@ -32,6 +32,7 @@
         {% endfor %}
       </ul>
     {% endif %}
+    {% if a.capacity %}<p class="capacity-note">Sleeps up to {{ a.capacity }} {% if a.capacity == 1 %}guest{% else %}guests{% endif %}</p>{% endif %}
     {% if not a.price_per_night %}<p class="rate-note">Ask us for current rates</p>{% endif %}
     <a class="card-link" href="{{ url_for('book', apartment_id=a.id) }}">Enquire about this apartment <span aria-hidden="true">↗</span></a>
   </div>

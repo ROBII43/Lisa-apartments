@@ -1,6 +1,6 @@
 {% extends "base.html" %}
-{% block title %}Request a Stay | Lisa Apartments & Airbnb Tenwek{% endblock %}
-{% block description %}Tell Lisa Apartments about your dates and stay preferences. Send a booking enquiry for a visit to Tenwek, Bomet County.{% endblock %}
+{% block title %}Request Accommodation in Tenwek | Lisa Apartments{% endblock %}
+{% block description %}Send Lisa Apartments a stay enquiry for Tenwek, Bomet County. Share your dates and our team will contact you about the current apartment options.{% endblock %}
 {% block content %}
 <section class="page-hero page-hero-booking">
   <div class="page-hero-inner">
@@ -27,6 +27,7 @@
       <label for="check-in-time">Check-in time (optional)<input id="check-in-time" type="time" name="check_in_time" step="60"></label>
       <label for="check-out-time">Check-out time (optional)<input id="check-out-time" type="time" name="check_out_time" step="60"></label>
       <p class="stay-length" id="stay-length" aria-live="polite">Choose your dates to see the length of your stay.</p>
+      <p class="availability-status" id="availability-status" aria-live="polite"></p>
       <label for="guest-count">Number of guests<select id="guest-count" name="guests">{% for n in range(1,21) %}<option value="{{ n }}">{{ n }} {% if n == 1 %}guest{% else %}guests{% endif %}</option>{% endfor %}</select></label>
       <label class="full" for="guest-notes">Anything else we should know?<textarea id="guest-notes" name="notes" rows="4" placeholder="Share any questions or details that could help us assist you."></textarea></label>
     </div>

@@ -1,17 +1,32 @@
 {% extends "base.html" %}
-{% block title %}Our Apartments | Lisa Apartments & Airbnb Tenwek{% endblock %}
-{% block description %}Browse available stays at Lisa Apartments in Tenwek, Bomet County. View apartment details and rates, then send a direct booking enquiry.{% endblock %}
+{% block title %}Apartments in Tenwek, Bomet | Lisa Apartments{% endblock %}
+{% block description %}Browse short-stay apartment listings at Lisa Apartments in Tenwek, Bomet County. View available details and rates, then contact us to check your dates.{% endblock %}
+{% block structured_data %}{{ super() }}<script type="application/ld+json">{{ apartment_list_schema|tojson }}</script>{% endblock %}
 {% block content %}
 <section class="page-hero page-hero-apartments">
   <div class="page-hero-inner">
     <span class="eyebrow"><span class="eyebrow-line"></span> FIND YOUR PLACE IN TENWEK</span>
     <h1>Spaces to <em>settle in.</em></h1>
-    <p>Explore the apartments currently available and find a comfortable fit for your visit.</p>
+    <p>Explore short-stay apartment options in Tenwek, Bomet County and find a comfortable fit for your visit. Searching for a BNB in Tenwek or an Airbnb in Tenwek? Browse the listings and contact us to confirm the current accommodation details and availability.</p>
     <div class="page-hero-meta"><span><span class="location-dot"></span> BOMET COUNTY, KENYA</span><span>{{ apartments|length }} {% if apartments|length == 1 %}SPACE{% else %}SPACES{% endif %} TO EXPLORE</span></div>
   </div>
 </section>
 <section class="listing-section section">
-  <div class="listing-intro"><div><span class="eyebrow">OUR COLLECTION</span><h2>Considered comfort,<br><em>one stay at a time.</em></h2></div><p>Rates and details shown are provided by our team. Send an enquiry to confirm availability for your dates.</p></div>
+  <div class="listing-intro"><div><span class="eyebrow">OUR COLLECTION</span><h2>Considered comfort,<br><em>one stay at a time.</em></h2></div><p>Rates and details shown are provided by our team. Send an enquiry to confirm availability for your dates. If your visit includes Tenwek Hospital, contact us to confirm the location works for your plans.</p></div>
+  <form class="listing-filters" method="get" action="{{ url_for('apartments_page') }}">
+    <label for="apartment-search">Search apartments
+      <input id="apartment-search" type="search" name="search" value="{{ search }}" placeholder="Name, amenity or keyword">
+    </label>
+    <label for="apartment-sort">Sort by
+      <select id="apartment-sort" name="sort">
+        <option value="featured" {% if sort == 'featured' %}selected{% endif %}>Featured</option>
+        <option value="price_low" {% if sort == 'price_low' %}selected{% endif %}>Price: low to high</option>
+        <option value="price_high" {% if sort == 'price_high' %}selected{% endif %}>Price: high to low</option>
+        <option value="name" {% if sort == 'name' %}selected{% endif %}>Name</option>
+      </select>
+    </label>
+    <button class="btn btn-dark" type="submit">Apply filters</button>
+  </form>
   <div class="apartment-grid">
     {% for a in apartments %}
       {% include "_apartment_card.html" %}

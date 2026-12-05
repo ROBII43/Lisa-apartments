@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS apartments (
   name VARCHAR(150) NOT NULL,
   description TEXT,
   price_per_night DECIMAL(10,2) NOT NULL DEFAULT 0,
+  capacity INT NOT NULL DEFAULT 1,
   image_url TEXT,
   amenities TEXT,
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
@@ -21,6 +22,7 @@ CREATE TABLE IF NOT EXISTS apartments (
 
 CREATE TABLE IF NOT EXISTS bookings (
   id INT AUTO_INCREMENT PRIMARY KEY,
+  booking_reference VARCHAR(20) NOT NULL UNIQUE,
   guest_name VARCHAR(150) NOT NULL,
   guest_phone VARCHAR(40) NOT NULL,
   guest_email VARCHAR(150),
@@ -63,6 +65,7 @@ CREATE TABLE IF NOT EXISTS site_images (
   id INT AUTO_INCREMENT PRIMARY KEY,
   section ENUM('hero','experience') NOT NULL,
   image_path VARCHAR(255) NOT NULL,
+  public_id VARCHAR(255) NULL,
   sort_order INT NOT NULL DEFAULT 0,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   INDEX idx_site_images_section_order (section, sort_order, id)
@@ -72,6 +75,7 @@ CREATE TABLE IF NOT EXISTS apartment_images (
   id INT AUTO_INCREMENT PRIMARY KEY,
   apartment_id INT NOT NULL,
   image_path VARCHAR(255) NOT NULL,
+  public_id VARCHAR(255) NULL,
   sort_order INT NOT NULL DEFAULT 0,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_apartment_image_apartment

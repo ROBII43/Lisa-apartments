@@ -117,4 +117,48 @@ document.addEventListener("DOMContentLoaded", () => {
     });
     checkOut.addEventListener("change", updateStayLength);
   }
+
+  const availabilityStatus = document.querySelector("#availability-status");
+  const apartmentSelect = document.querySelector("#apartment-id");
+  if (checkIn && checkOut && availabilityStatus && apartmentSelect) {
+    let availabilityTimer;
+    const checkAvailability = () => {
+      window.clearTimeout(availabilityTimer);
+      if (!checkIn.value || !checkOut.value) {
+        availabilityStatus.textContent = "";
+        availabilityStatus.className = "availability-status";
+        return;
+      }
+      availabilityTimer = window.setTimeout(async () => {
+        const params = new URLSearchParams({
+          check_in: checkIn.value,
+          check_out: checkOut.value,
+          apartment_id: apartmentSelect.value,
+        });
+        availabilityStatus.textContent = "Checking availability...";
+        availabilityStatus.className = "availability-status is-loading";
+        try {
+          const response = await fetch(`/api/availability?${params}`);
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.error || "Unable to check availability.");
+          if (apartmentSelect.value) {
+            const isAvailable = data.available.some((item) => String(item.id) === apartmentSelect.value);
+            availabilityStatus.textContent = isAvailable
+              ? "Your selected apartment is available for these dates."
+              : "This apartment is unavailable for these dates. Try another apartment.";
+            availabilityStatus.className = `availability-status ${isAvailable ? "is-available" : "is-unavailable"}`;
+          } else {
+            availabilityStatus.textContent = `${data.available.length} apartment${data.available.length === 1 ? "" : "s"} available for ${data.nights} night${data.nights === 1 ? "" : "s"}.`;
+            availabilityStatus.className = "availability-status is-available";
+          }
+        } catch (error) {
+          availabilityStatus.textContent = error.message;
+          availabilityStatus.className = "availability-status is-unavailable";
+        }
+      }, 350);
+    };
+    checkIn.addEventListener("change", checkAvailability);
+    checkOut.addEventListener("change", checkAvailability);
+    apartmentSelect.addEventListener("change", checkAvailability);
+  }
 });
