@@ -1264,8 +1264,13 @@ def upload_apartment_images(apartment_id):
     except ValueError as exc:
         flash(str(exc), "error")
         return admin_section("apartments")
-    except (CloudinaryError, RuntimeError):
-        flash("Cloudinary upload failed. Check the Cloudinary configuration and try again.", "error")
+    except RuntimeError as exc:
+        app.logger.warning("Apartment image upload is not configured: %s", exc)
+        flash(str(exc), "error")
+        return admin_section("apartments")
+    except CloudinaryError:
+        app.logger.exception("Cloudinary failed while uploading apartment photos.")
+        flash("Cloudinary upload failed. Check its credentials and the application logs.", "error")
         return admin_section("apartments")
 
     conn = None
@@ -1354,8 +1359,13 @@ def replace_uploaded_image(image_kind, image_id):
     except ValueError as exc:
         flash(str(exc), "error")
         return admin_section("apartments" if image_kind == "apartment" else "site-images")
-    except (CloudinaryError, RuntimeError):
-        flash("Cloudinary upload failed. Check the Cloudinary configuration and try again.", "error")
+    except RuntimeError as exc:
+        app.logger.warning("Image replacement is not configured: %s", exc)
+        flash(str(exc), "error")
+        return admin_section("apartments" if image_kind == "apartment" else "site-images")
+    except CloudinaryError:
+        app.logger.exception("Cloudinary failed while replacing an image.")
+        flash("Cloudinary upload failed. Check its credentials and the application logs.", "error")
         return admin_section("apartments" if image_kind == "apartment" else "site-images")
 
     conn = None
@@ -1442,8 +1452,13 @@ def upload_site_images(section):
     except ValueError as exc:
         flash(str(exc), "error")
         return admin_section("site-images")
-    except (CloudinaryError, RuntimeError):
-        flash("Cloudinary upload failed. Check the Cloudinary configuration and try again.", "error")
+    except RuntimeError as exc:
+        app.logger.warning("Gallery image upload is not configured: %s", exc)
+        flash(str(exc), "error")
+        return admin_section("site-images")
+    except CloudinaryError:
+        app.logger.exception("Cloudinary failed while uploading gallery photos.")
+        flash("Cloudinary upload failed. Check its credentials and the application logs.", "error")
         return admin_section("site-images")
 
     conn = None
@@ -1624,12 +1639,21 @@ def update_brand_assets():
         for uploaded in uploaded_assets.values():
             destroy_cloudinary_image(uploaded["public_id"])
         raise
-    except (CloudinaryError, RuntimeError):
+    except RuntimeError as exc:
+        app.logger.warning("Brand image upload is not configured: %s", exc)
         if conn is not None:
             conn.rollback()
         for uploaded in uploaded_assets.values():
             destroy_cloudinary_image(uploaded["public_id"])
-        flash("Cloudinary upload failed. Check the Cloudinary configuration and try again.", "error")
+        flash(str(exc), "error")
+        return admin_section("site-settings")
+    except CloudinaryError:
+        app.logger.exception("Cloudinary failed while uploading brand images.")
+        if conn is not None:
+            conn.rollback()
+        for uploaded in uploaded_assets.values():
+            destroy_cloudinary_image(uploaded["public_id"])
+        flash("Cloudinary upload failed. Check its credentials and the application logs.", "error")
         return admin_section("site-settings")
     finally:
         if cur is not None:

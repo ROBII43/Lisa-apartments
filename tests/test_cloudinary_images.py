@@ -157,6 +157,34 @@ class CloudinaryImageWorkflowTests(unittest.TestCase):
         )
         self.assertTrue(connections[2].committed)
 
+    def test_admin_upload_shows_missing_cloudinary_configuration(self):
+        connection = FakeConnection()
+        with patch.object(website, "db", return_value=connection), patch.object(
+            website,
+            "store_uploaded_images",
+            side_effect=RuntimeError(
+                "Set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and "
+                "CLOUDINARY_API_SECRET to enable image uploads."
+            ),
+        ):
+            client = website.app.test_client()
+            self.set_admin_session(client)
+            response = client.post(
+                "/admin/apartment/42/images",
+                data={
+                    "csrf_token": "test-token",
+                    "images": (io.BytesIO(b"\xff\xd8\xffimage-data"), "photo.jpg"),
+                },
+                content_type="multipart/form-data",
+            )
+
+        self.assertEqual(response.status_code, 302)
+        with client.session_transaction() as session:
+            messages = [message for _category, message in session["_flashes"]]
+        self.assertIn("CLOUDINARY_CLOUD_NAME", messages[0])
+        self.assertIn("CLOUDINARY_API_KEY", messages[0])
+        self.assertIn("CLOUDINARY_API_SECRET", messages[0])
+
     def test_admin_replace_updates_record_then_removes_old_asset(self):
         connections = [FakeConnection(), FakeConnection(), FakeConnection()]
         with patch.object(website, "db", side_effect=connections), patch.object(
