@@ -8,7 +8,7 @@
   {% if session.admin_role == 'super_admin' %}
   <section class="admin-panel">
     <div class="admin-panel-heading"><h2>Log retention and archive</h2></div>
-    <p class="admin-panel-note">Expired records are copied to append-only archive tables in TiDB before removal from active log tables. The Render Cron Job applies these settings. Set 0 to retain active records indefinitely.</p>
+    <p class="admin-panel-note">Expired records are copied to append-only archive tables in TiDB before removal from active log tables. The web service's background scheduler applies these settings while the service is awake. Set 0 to retain active records indefinitely.</p>
     <form method="post" action="{{ url_for('update_log_retention') }}" class="admin-edit-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <label>System log retention (days)<input type="number" name="system_log_retention_days" min="0" max="36500" value="{{ log_retention.system_log_retention_days }}" required></label>

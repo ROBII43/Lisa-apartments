@@ -658,6 +658,88 @@ class ScheduledReportTests(unittest.TestCase):
         retry_deliveries.assert_called_once_with()
         archive_expired_logs.assert_called_once_with(now)
 
+    @patch.object(website, "record_system_log")
+    @patch.object(website, "retry_pending_email_deliveries", return_value=0)
+    @patch.object(
+        website,
+        "archive_expired_logs",
+        return_value={"system_logs": 0, "audit_logs": 0},
+    )
+    @patch.object(website, "send_monthly_report", return_value=True)
+    def test_monthly_report_catches_up_after_service_wakes(
+        self,
+        send_monthly_report,
+        _archive_expired_logs,
+        _retry_deliveries,
+        _record_system_log,
+    ):
+        now = datetime(2026, 3, 3, 9, 0, tzinfo=ZoneInfo("Africa/Nairobi"))
+
+        website.run_scheduled_tasks(now)
+
+        send_monthly_report.assert_called_once_with(
+            date(2026, 2, 1),
+            date(2026, 2, 28),
+        )
+
+    @patch.object(website, "release_background_task_lock")
+    @patch.object(website, "acquire_background_task_lock", return_value="lock-token")
+    @patch.object(website, "run_scheduled_tasks", return_value={"retried": 1})
+    def test_scheduler_runs_and_releases_distributed_lock(
+        self,
+        run_tasks,
+        acquire_lock,
+        release_lock,
+    ):
+        result = website.run_scheduled_tasks_with_lock()
+
+        self.assertEqual(result, {"retried": 1})
+        acquire_lock.assert_called_once_with()
+        run_tasks.assert_called_once_with(None)
+        release_lock.assert_called_once_with("lock-token")
+
+    @patch.object(website, "acquire_background_task_lock", return_value=None)
+    @patch.object(website, "run_scheduled_tasks")
+    def test_scheduler_skips_when_another_worker_holds_lock(
+        self,
+        run_tasks,
+        acquire_lock,
+    ):
+        self.assertIsNone(website.run_scheduled_tasks_with_lock())
+        acquire_lock.assert_called_once_with()
+        run_tasks.assert_not_called()
+
+    def test_background_task_lock_is_claimed_atomically(self):
+        cursor = Mock()
+        cursor.fetchone.return_value = ("worker-token",)
+        connection = Mock()
+        connection.cursor.return_value = cursor
+        token = Mock()
+        token.hex = "worker-token"
+
+        with patch.object(
+            website,
+            "db",
+            return_value=connection,
+        ), patch.object(
+            website.uuid,
+            "uuid4",
+            return_value=token,
+        ):
+            acquired = website.acquire_background_task_lock()
+
+        self.assertEqual(acquired, "worker-token")
+        self.assertIn(
+            "ON DUPLICATE KEY UPDATE",
+            cursor.execute.call_args_list[0].args[0],
+        )
+        self.assertEqual(
+            cursor.execute.call_args_list[0].args[1][:2],
+            ("scheduled_tasks", "worker-token"),
+        )
+        connection.commit.assert_called_once_with()
+        connection.close.assert_called_once_with()
+
 
 if __name__ == "__main__":
     unittest.main()

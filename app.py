@@ -18,6 +18,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from functools import wraps
 from pathlib import Path
+from threading import Event, Lock, Thread
 from zoneinfo import ZoneInfo
 from urllib.parse import quote, unquote, urlsplit
 from xml.sax.saxutils import escape
@@ -71,6 +72,12 @@ app.config["SESSION_COOKIE_SECURE"] = os.getenv("SESSION_COOKIE_SECURE", "0") ==
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = timedelta(days=1)
 app.config["EMAIL_ACTION_TTL_HOURS"] = 48
 app.config["EMAIL_MAX_ATTEMPTS"] = 5
+app.config["BACKGROUND_TASK_INTERVAL_SECONDS"] = 300
+app.config["BACKGROUND_TASK_LOCK_MINUTES"] = 60
+
+_background_scheduler_guard = Lock()
+_background_scheduler_stop = Event()
+_background_scheduler_thread = None
 
 DEFAULT_EMAIL_SETTINGS = {
     "provider": os.getenv("EMAIL_PROVIDER", "smtp").strip().lower(),
@@ -1467,6 +1474,10 @@ def previous_month_period(now=None):
 
 def run_scheduled_tasks(now=None):
     now = now or datetime.now(REPORT_TIMEZONE)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=REPORT_TIMEZONE)
+    else:
+        now = now.astimezone(REPORT_TIMEZONE)
     retried = retry_pending_email_deliveries()
     archived = archive_expired_logs(now)
     if any(archived.values()):
@@ -1477,7 +1488,14 @@ def run_scheduled_tasks(now=None):
             related_ref=json.dumps(archived, sort_keys=True),
         )
     monthly_sent = False
-    if now.day == 1 and now.hour == 8:
+    report_window = now.replace(
+        day=1,
+        hour=8,
+        minute=0,
+        second=0,
+        microsecond=0,
+    )
+    if now >= report_window:
         period_start, period_end = previous_month_period(now)
         monthly_sent = send_monthly_report(period_start, period_end)
     return {
@@ -1485,6 +1503,111 @@ def run_scheduled_tasks(now=None):
         "monthly_sent": monthly_sent,
         "archived": archived,
     }
+
+
+def acquire_background_task_lock():
+    token = uuid.uuid4().hex
+    now = utc_now_naive()
+    locked_until = now + timedelta(
+        minutes=app.config["BACKGROUND_TASK_LOCK_MINUTES"]
+    )
+    connection = db()
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            """INSERT INTO background_task_locks
+            (task_name, owner_token, locked_until)
+            VALUES (%s,%s,%s)
+            ON DUPLICATE KEY UPDATE
+            owner_token=IF(locked_until <= %s, VALUES(owner_token), owner_token),
+            locked_until=IF(locked_until <= %s, VALUES(locked_until), locked_until)""",
+            (
+                "scheduled_tasks",
+                token,
+                locked_until,
+                now,
+                now,
+            ),
+        )
+        cursor.execute(
+            "SELECT owner_token FROM background_task_locks WHERE task_name=%s",
+            ("scheduled_tasks",),
+        )
+        row = cursor.fetchone()
+        connection.commit()
+        return token if row and row[0] == token else None
+    finally:
+        cursor.close()
+        connection.close()
+
+
+def release_background_task_lock(token):
+    connection = db()
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            """DELETE FROM background_task_locks
+            WHERE task_name=%s AND owner_token=%s""",
+            ("scheduled_tasks", token),
+        )
+        connection.commit()
+    finally:
+        cursor.close()
+        connection.close()
+
+
+def run_scheduled_tasks_with_lock(now=None):
+    token = acquire_background_task_lock()
+    if token is None:
+        return None
+    try:
+        return run_scheduled_tasks(now)
+    finally:
+        release_background_task_lock(token)
+
+
+def _background_task_loop():
+    while not _background_scheduler_stop.is_set():
+        try:
+            result = run_scheduled_tasks_with_lock()
+            if result is not None:
+                app.logger.info(
+                    "Background tasks finished: retried=%s monthly_sent=%s archived=%s",
+                    result["retried"],
+                    result["monthly_sent"],
+                    result["archived"],
+                )
+        except Exception:
+            app.logger.exception("Background task iteration failed.")
+        if _background_scheduler_stop.wait(
+            app.config["BACKGROUND_TASK_INTERVAL_SECONDS"]
+        ):
+            break
+
+
+def start_background_scheduler():
+    global _background_scheduler_thread
+    with _background_scheduler_guard:
+        if (
+            _background_scheduler_thread is not None
+            and _background_scheduler_thread.is_alive()
+        ):
+            return False
+        _background_scheduler_stop.clear()
+        _background_scheduler_thread = Thread(
+            target=_background_task_loop,
+            name="lisa-apartments-background-tasks",
+            daemon=True,
+        )
+        _background_scheduler_thread.start()
+        return True
+
+
+def background_scheduler_running():
+    return bool(
+        _background_scheduler_thread
+        and _background_scheduler_thread.is_alive()
+    )
 
 
 def cloudinary_config():
@@ -3265,6 +3388,7 @@ def admin_system_health():
             os.getenv("CLOUDINARY_API_SECRET"),
         ]) else "not configured"
     )
+    scheduler_running = background_scheduler_running()
     health = {
         "Application": ("healthy", "Running"),
         "Database": (db_status, f"{db_response_ms} ms" if db_response_ms is not None else "Unavailable"),
@@ -3276,7 +3400,12 @@ def admin_system_health():
             if ai_status == "warning"
             else "Disabled or missing provider, model, or API key.",
         ),
-        "Background jobs": ("unknown", "Requires the external Render Cron Job"),
+        "Background jobs": (
+            "healthy" if scheduler_running else "warning",
+            "In-process scheduler active; tasks run while the web service is awake."
+            if scheduler_running
+            else "In-process scheduler is not running.",
+        ),
     }
     return render_template(
         "admin_system_health.html",
@@ -3328,7 +3457,11 @@ def update_log_retention():
     finally:
         cur.close()
         conn.close()
-    flash("Log retention settings saved. Expired records will be archived by the scheduled job.", "success")
+    flash(
+        "Log retention settings saved. Expired records will be archived by the "
+        "web service background scheduler while it is awake.",
+        "success",
+    )
     return redirect(url_for("admin_system_health"))
 
 
@@ -4786,6 +4919,11 @@ def delete_admin_user(admin_id):
 
 
 if __name__ == "__main__":
+    if (
+        os.getenv("FLASK_DEBUG", "0") != "1"
+        or os.getenv("WERKZEUG_RUN_MAIN") == "true"
+    ):
+        start_background_scheduler()
     app.run(
         debug=os.getenv("FLASK_DEBUG", "0") == "1",
         host="0.0.0.0",

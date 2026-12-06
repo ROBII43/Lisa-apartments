@@ -243,6 +243,17 @@ def _ensure_schema_locked():
             "VARCHAR(30) NOT NULL DEFAULT 'super_admin'",
         )
 
+        for column, definition in (
+            ("provider", "VARCHAR(30) NOT NULL DEFAULT 'smtp'"),
+            ("provider_message_id", "VARCHAR(255) NULL"),
+        ):
+            _add_column_if_missing(
+                cursor,
+                "email_logs",
+                column,
+                definition,
+            )
+
         cursor.execute(
             "INSERT IGNORE INTO site_settings "
             "(setting_key, setting_value) "

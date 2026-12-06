@@ -187,7 +187,7 @@
   {% if session.admin_role == 'super_admin' %}
   <section class="admin-panel" id="email-settings">
     <div class="admin-panel-heading"><div><span class="eyebrow">DELIVERY CONFIGURATION</span><h2>Email notification settings</h2></div></div>
-    <p class="admin-panel-note">SMTP passwords and Resend API keys entered here are encrypted before storage in TiDB and are never displayed. Configure <code>EMAIL_ENCRYPTION_KEY</code> in Render for the web service and cron job. Select one provider explicitly; failures do not switch providers. Render Free should use Resend API over HTTPS.</p>
+    <p class="admin-panel-note">SMTP passwords and Resend API keys entered here are encrypted before storage in TiDB and are never displayed. Configure <code>EMAIL_ENCRYPTION_KEY</code> in the Render web service. Select one provider explicitly; failures do not switch providers. Render Free should use Resend API over HTTPS.</p>
     <form method="post" action="{{ url_for('update_email_settings') }}" class="settings-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <div class="admin-edit-form">

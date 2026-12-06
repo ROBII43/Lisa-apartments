@@ -88,6 +88,8 @@ CREATE TABLE IF NOT EXISTS email_logs (
   subject VARCHAR(255) NOT NULL,
   html_body MEDIUMTEXT NOT NULL,
   text_body MEDIUMTEXT NOT NULL,
+  provider VARCHAR(30) NOT NULL DEFAULT 'smtp',
+  provider_message_id VARCHAR(255) NULL,
   status ENUM('Sent','Failed','Pending Retry') NOT NULL DEFAULT 'Pending Retry',
   attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,
   next_attempt_at DATETIME NULL,
@@ -110,6 +112,13 @@ CREATE TABLE IF NOT EXISTS monthly_report_runs (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY uq_monthly_report_period (period_start, period_end)
+);
+
+CREATE TABLE IF NOT EXISTS background_task_locks (
+  task_name VARCHAR(80) PRIMARY KEY,
+  owner_token VARCHAR(64) NOT NULL,
+  locked_until DATETIME NOT NULL,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS site_settings (
