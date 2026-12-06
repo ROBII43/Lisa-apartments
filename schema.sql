@@ -220,6 +220,7 @@ CREATE TABLE IF NOT EXISTS ai_conversations (
   inquiry_category VARCHAR(80) NULL,
   booking_started BOOLEAN NOT NULL DEFAULT FALSE,
   booking_draft MEDIUMTEXT NULL,
+  booking_state MEDIUMTEXT NULL,
   inquiry_submitted BOOLEAN NOT NULL DEFAULT FALSE,
   escalated BOOLEAN NOT NULL DEFAULT FALSE,
   ai_error TEXT NULL,

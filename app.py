@@ -19,7 +19,6 @@ from decimal import Decimal
 from functools import wraps
 from pathlib import Path
 from threading import Event, Lock, Thread
-from zoneinfo import ZoneInfo
 from urllib.parse import quote, unquote, urlsplit
 from xml.sax.saxutils import escape
 
@@ -46,6 +45,12 @@ from mysql.connector.errors import Error as MySQLConnectorError
 from openpyxl import Workbook
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from booking_dates import (
+    NAIROBI_TIMEZONE,
+    extract_booking_state,
+    nairobi_today,
+    validate_booking_date_range,
+)
 from database import ensure_schema, get_connection
 from email_service import (
     EmailDeliveryError,
@@ -156,7 +161,7 @@ EMAIL_CREDENTIAL_SETTING_KEYS = {
     GMAIL_CLIENT_SECRET_SETTING,
     GMAIL_REFRESH_TOKEN_SETTING,
 }
-REPORT_TIMEZONE = ZoneInfo("Africa/Nairobi")
+REPORT_TIMEZONE = NAIROBI_TIMEZONE
 ADMIN_ROLES = {
     "super_admin": "Super administrator",
     "booking_manager": "Booking manager",
@@ -290,6 +295,11 @@ def db():
 
 def utc_now_naive():
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+@app.template_global()
+def nairobi_today_iso():
+    return nairobi_today().isoformat()
 
 
 AI_DEFAULT_SETTINGS = {
@@ -2491,10 +2501,7 @@ def availability():
     check_in = request.args.get("check_in", "")
     check_out = request.args.get("check_out", "")
     try:
-        start = datetime.strptime(check_in, "%Y-%m-%d").date()
-        end = datetime.strptime(check_out, "%Y-%m-%d").date()
-        if end <= start:
-            raise ValueError()
+        start, end = validate_booking_date_range(check_in, check_out)
         apartment_id = int(apartment_id) if apartment_id else None
     except ValueError:
         return jsonify({"ok": False, "error": "Choose valid check-in and check-out dates."}), 400
@@ -2540,6 +2547,10 @@ def availability():
 
 
 def insert_pending_booking(cursor, booking, selected):
+    validate_booking_date_range(
+        booking["check_in"],
+        booking["check_out"],
+    )
     booking_reference = f"LISA-{uuid.uuid4().hex[:8].upper()}"
     booking_value = (
         Decimal(str(selected[3])) * Decimal((booking["check_out"] - booking["check_in"]).days)
@@ -2614,10 +2625,7 @@ def book():
             flash("Please enter a valid email address.", "error")
             return render_template("book.html", apartments=apartments)
         try:
-            start = datetime.strptime(check_in, "%Y-%m-%d").date()
-            end = datetime.strptime(check_out, "%Y-%m-%d").date()
-            if end <= start or start < datetime.today().date():
-                raise ValueError()
+            start, end = validate_booking_date_range(check_in, check_out)
             check_in_time = (
                 datetime.strptime(check_in_time, "%H:%M").time()
                 if check_in_time
@@ -3333,7 +3341,15 @@ def _call_openai_compatible(
     raise RuntimeError("The configured AI provider request failed.")
 
 
-def call_configured_ai(settings, message, apartments, faqs, history=None, tools=None):
+def call_configured_ai(
+    settings,
+    message,
+    apartments,
+    faqs,
+    history=None,
+    tools=None,
+    conversation_context=None,
+):
     provider = _normalized_ai_provider(settings.get("ai_provider"))
     api_key = _ai_provider_api_key(provider)
     if not api_key:
@@ -3400,6 +3416,18 @@ def call_configured_ai(settings, message, apartments, faqs, history=None, tools=
         "unless the server confirms the email was sent.\n"
         "When guests ask about photos, share relevant photo URLs from the supplied listing "
         "data; do not claim to have visually inspected a photo.\n"
+        f"Today's date in the Africa/Nairobi timezone is "
+        f"{(conversation_context or {}).get('local_today', nairobi_today().isoformat())}. "
+        "Interpret relative dates using this local date, never UTC. One day of accommodation "
+        "means one night unless the guest says otherwise. Do not invent dates; the server "
+        "validates all dates before checking inventory or saving a request.\n"
+        "Use the captured booking details and live availability below as authoritative. "
+        "Never ask for information already present. If dates and guest count are known, "
+        "present the live apartment options before asking for any other booking detail. "
+        "Ask only one genuinely missing question at a time. If no suitable apartments are "
+        "available, state that clearly without suggesting they are available.\n"
+        f"Captured booking details: {json.dumps((conversation_context or {}).get('booking_state', {}), ensure_ascii=False)}\n"
+        f"Live availability: {json.dumps((conversation_context or {}).get('live_availability'), ensure_ascii=False)}\n"
         f"Assistant name: {settings.get('ai_assistant_name', 'Lisa')}\n"
         f"Tone: {settings.get('ai_tone', 'Warm and professional')}\n"
         f"Business: {settings.get('ai_business_description', '')}\n"
@@ -3429,15 +3457,8 @@ def call_configured_ai(settings, message, apartments, faqs, history=None, tools=
     )
 
 
-def _ai_date_range(check_in, check_out):
-    try:
-        start = datetime.strptime(str(check_in), "%Y-%m-%d").date()
-        end = datetime.strptime(str(check_out), "%Y-%m-%d").date()
-    except (TypeError, ValueError) as exc:
-        raise ValueError("Please provide check-in and check-out dates as YYYY-MM-DD.") from exc
-    if start < date.today() or end <= start:
-        raise ValueError("Check-in must be today or later, and check-out must be after check-in.")
-    return start, end
+def _ai_date_range(check_in, check_out, today=None):
+    return validate_booking_date_range(check_in, check_out, today=today)
 
 
 def _ai_available_apartments(cursor, start, end, guests, apartment_id=None):
@@ -3469,7 +3490,72 @@ def _ai_available_apartments(cursor, start, end, guests, apartment_id=None):
     return available
 
 
-def _validate_ai_booking(arguments, cursor):
+def _ai_booking_arguments_with_state(arguments, booking_state):
+    merged = dict(arguments)
+    for key in (
+        "guest_name",
+        "guest_phone",
+        "guest_email",
+        "check_in",
+        "check_out",
+        "guests",
+        "notes",
+    ):
+        value = booking_state.get(key)
+        if value is not None:
+            merged[key] = value
+    if booking_state.get("apartment_preference") == "any":
+        merged["apartment_id"] = None
+    elif booking_state.get("apartment_id") is not None:
+        merged["apartment_id"] = booking_state["apartment_id"]
+    return merged
+
+
+def _ai_live_availability(cursor, booking_state, apartments, today=None):
+    required = ("check_in", "check_out", "guests")
+    if any(booking_state.get(key) is None for key in required):
+        return None
+
+    try:
+        start, end = _ai_date_range(
+            booking_state["check_in"],
+            booking_state["check_out"],
+            today=today,
+        )
+        guests = int(booking_state["guests"])
+        if guests < 1 or guests > 20:
+            raise ValueError("Guest count must be between 1 and 20.")
+    except (TypeError, ValueError) as exc:
+        return {"error": str(exc)}
+
+    available = _ai_available_apartments(cursor, start, end, guests)
+    listing_by_id = {int(item["id"]): item for item in apartments}
+    return {
+        "check_in": start.isoformat(),
+        "check_out": end.isoformat(),
+        "nights": (end - start).days,
+        "guests": guests,
+        "available": [
+            {
+                "id": item["id"],
+                "name": item["name"],
+                "capacity": item["capacity"],
+                "price_per_night": str(item["price_per_night"]),
+                "description": listing_by_id.get(item["id"], {}).get("description") or "",
+                "amenities": listing_by_id.get(item["id"], {}).get("amenities") or "",
+                "photos": listing_by_id.get(item["id"], {}).get("photos") or [],
+            }
+            for item in available
+        ],
+        "message": (
+            "No suitable active apartment is available for these dates."
+            if not available
+            else "These active apartments passed the live booking-conflict and guest-capacity checks."
+        ),
+    }
+
+
+def _validate_ai_booking(arguments, cursor, today=None):
     guest_name = str(arguments.get("guest_name") or "").strip()
     guest_phone = str(arguments.get("guest_phone") or "").strip()
     guest_email = str(arguments.get("guest_email") or "").strip()
@@ -3486,6 +3572,7 @@ def _validate_ai_booking(arguments, cursor):
     start, end = _ai_date_range(
         arguments.get("check_in"),
         arguments.get("check_out"),
+        today=today,
     )
     raw_guests = arguments.get("guests")
     if isinstance(raw_guests, bool) or (
@@ -3962,8 +4049,8 @@ def ai_chat():
         conversation_uuid = str(payload.get("conversation_id", "")).strip()
         if conversation_uuid:
             cur.execute(
-                "SELECT id, conversation_uuid, booking_draft, escalated, "
-                "estimated_usage FROM ai_conversations "
+                "SELECT id, conversation_uuid, booking_draft, booking_state, "
+                "escalated, estimated_usage FROM ai_conversations "
                 "WHERE conversation_uuid=%s",
                 (conversation_uuid,),
             )
@@ -3980,12 +4067,14 @@ def ai_chat():
             conversation_id = cur.lastrowid
             conn.commit()
             draft_json = None
+            stored_booking_state = None
             already_escalated = False
             previous_usage = None
         else:
             conversation_id = conversation["id"]
             conversation_uuid = conversation["conversation_uuid"]
             draft_json = conversation.get("booking_draft")
+            stored_booking_state = conversation.get("booking_state")
             already_escalated = bool(conversation.get("escalated"))
             previous_usage = conversation.get("estimated_usage")
 
@@ -4109,6 +4198,57 @@ def ai_chat():
             )
         except (TypeError, ValueError):
             app.logger.warning("Invalid AI conversation message limit; using 30.")
+
+        local_today = nairobi_today()
+        if stored_booking_state:
+            try:
+                booking_state = json.loads(stored_booking_state)
+            except (TypeError, json.JSONDecodeError):
+                app.logger.warning(
+                    "Invalid stored AI booking state; rebuilding it from conversation messages."
+                )
+                booking_state = None
+        else:
+            booking_state = None
+
+        if not isinstance(booking_state, dict):
+            booking_state = {}
+            cur.execute(
+                "SELECT message FROM ai_messages "
+                "WHERE conversation_id=%s AND role='customer' ORDER BY id",
+                (conversation_id,),
+            )
+            for row in cur.fetchall():
+                booking_state = extract_booking_state(
+                    row["message"],
+                    booking_state,
+                    apartments,
+                    today=local_today,
+                )
+        else:
+            booking_state = extract_booking_state(
+                message,
+                booking_state,
+                apartments,
+                today=local_today,
+            )
+
+        cur.execute(
+            "UPDATE ai_conversations SET booking_state=%s WHERE id=%s",
+            (json.dumps(booking_state, ensure_ascii=False), conversation_id),
+        )
+        live_availability = _ai_live_availability(
+            cur,
+            booking_state,
+            apartments,
+            today=local_today,
+        )
+        conversation_context = {
+            "local_today": local_today.isoformat(),
+            "booking_state": booking_state,
+            "live_availability": live_availability,
+        }
+
         cur.execute(
             "SELECT role, message FROM ai_messages "
             "WHERE conversation_id=%s ORDER BY id DESC LIMIT %s",
@@ -4141,6 +4281,7 @@ def ai_chat():
                 faqs,
                 history=ai_messages,
                 tools=AI_CHAT_TOOLS,
+                conversation_context=conversation_context,
             )
             turn_usage["requests"] += 1
             for usage_key in ("input_tokens", "output_tokens", "total_tokens"):
@@ -4167,10 +4308,19 @@ def ai_chat():
                     arguments = json.loads(function.get("arguments") or "{}")
                     if not isinstance(arguments, dict):
                         raise ValueError("Tool arguments must be an object.")
+                    if tool_name in {
+                        "check_availability",
+                        "prepare_booking_request",
+                    }:
+                        arguments = _ai_booking_arguments_with_state(
+                            arguments,
+                            booking_state,
+                        )
                     if tool_name == "check_availability":
                         start, end = _ai_date_range(
                             arguments.get("check_in"),
                             arguments.get("check_out"),
+                            today=local_today,
                         )
                         raw_guests = arguments.get("guests")
                         if isinstance(raw_guests, bool) or (
@@ -4221,7 +4371,11 @@ def ai_chat():
                             ),
                         }
                     elif tool_name == "prepare_booking_request":
-                        booking, selected = _validate_ai_booking(arguments, cur)
+                        booking, selected = _validate_ai_booking(
+                            arguments,
+                            cur,
+                            today=local_today,
+                        )
                         draft_json = _ai_booking_draft_json(booking, selected)
                         reply = _ai_booking_summary(booking, selected)
                         cur.execute(

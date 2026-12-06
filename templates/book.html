@@ -22,8 +22,8 @@
       <label for="guest-phone">Phone or WhatsApp <span class="required-mark">*</span><input id="guest-phone" name="guest_phone" type="tel" required autocomplete="tel" placeholder="How can we reach you?"></label>
       <label for="guest-email">Email address<input id="guest-email" type="email" name="guest_email" autocomplete="email" placeholder="name@example.com"></label>
       <label for="apartment-id">Apartment<select id="apartment-id" name="apartment_id"><option value="">I'm open to options</option>{% for a in apartments %}<option value="{{ a.id }}" {% if request.args.get('apartment_id') == a.id|string %}selected{% endif %}>{{ a.name }}</option>{% endfor %}</select></label>
-      <label for="check-in">Check-in <span class="required-mark">*</span><input id="check-in" type="date" name="check_in" required></label>
-      <label for="check-out">Check-out <span class="required-mark">*</span><input id="check-out" type="date" name="check_out" required></label>
+      <label for="check-in">Check-in <span class="required-mark">*</span><input id="check-in" type="date" name="check_in" min="{{ nairobi_today_iso() }}" required></label>
+      <label for="check-out">Check-out <span class="required-mark">*</span><input id="check-out" type="date" name="check_out" min="{{ nairobi_today_iso() }}" required></label>
       <label for="check-in-time">Check-in time (optional)<input id="check-in-time" type="time" name="check_in_time" step="60"></label>
       <label for="check-out-time">Check-out time (optional)<input id="check-out-time" type="time" name="check_out_time" step="60"></label>
       <p class="stay-length" id="stay-length" aria-live="polite">Choose your dates to see the length of your stay.</p>

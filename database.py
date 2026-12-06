@@ -290,6 +290,12 @@ def _ensure_schema_locked():
             "booking_draft",
             "MEDIUMTEXT NULL",
         )
+        _add_column_if_missing(
+            cursor,
+            "ai_conversations",
+            "booking_state",
+            "MEDIUMTEXT NULL",
+        )
         _create_index_if_missing(
             cursor,
             "email_logs",

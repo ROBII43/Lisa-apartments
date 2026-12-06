@@ -120,17 +120,14 @@ document.addEventListener("DOMContentLoaded", () => {
     start();
   });
 
-  const today = new Date();
-  const localToday = new Date(today.getTime() - today.getTimezoneOffset() * 60000)
-    .toISOString()
-    .slice(0, 10);
   const checkIn = document.querySelector('input[name="check_in"]');
   const checkOut = document.querySelector('input[name="check_out"]');
+  const nairobiToday = checkIn?.min || checkOut?.min || "";
   const stayLength = document.querySelector("#stay-length");
 
   if (checkIn && checkOut) {
-    checkIn.min = localToday;
-    checkOut.min = localToday;
+    checkIn.min = nairobiToday;
+    checkOut.min = nairobiToday;
 
     const updateStayLength = () => {
       if (!stayLength) return;
@@ -139,14 +136,14 @@ document.addEventListener("DOMContentLoaded", () => {
         return;
       }
 
-      const start = new Date(`${checkIn.value}T00:00:00`);
-      const end = new Date(`${checkOut.value}T00:00:00`);
+      const start = new Date(`${checkIn.value}T00:00:00Z`);
+      const end = new Date(`${checkOut.value}T00:00:00Z`);
       const nights = Math.round((end - start) / 86400000);
       stayLength.textContent = `Your stay: ${nights} ${nights === 1 ? "night" : "nights"}.`;
     };
 
     checkIn.addEventListener("change", () => {
-      checkOut.min = checkIn.value || localToday;
+      checkOut.min = checkIn.value || nairobiToday;
       if (checkOut.value && checkOut.value <= checkIn.value) checkOut.value = "";
       updateStayLength();
     });

@@ -281,6 +281,7 @@ class AiBookingTests(unittest.TestCase):
                 self.conversation_id = 55
                 self.conversation_uuid = "conversation-uuid"
                 self.booking_draft = None
+                self.booking_state = None
                 self.messages = []
                 self.booking_status = None
                 self.commits = 0
@@ -310,6 +311,7 @@ class AiBookingTests(unittest.TestCase):
                         "id": self.repository.conversation_id,
                         "conversation_uuid": self.repository.conversation_uuid,
                         "booking_draft": self.repository.booking_draft,
+                        "booking_state": self.repository.booking_state,
                     }]
                 elif query.startswith("INSERT INTO ai_conversations"):
                     self.lastrowid = self.repository.conversation_id
@@ -323,6 +325,12 @@ class AiBookingTests(unittest.TestCase):
                     self.rows = [self.repository.apartment]
                 elif query.startswith("SELECT question, answer FROM faqs"):
                     self.rows = []
+                elif query.startswith("SELECT message FROM ai_messages"):
+                    self.rows = [
+                        {"message": item["message"]}
+                        for item in self.repository.messages
+                        if item["role"] == "customer"
+                    ]
                 elif query.startswith("SELECT role, message FROM ai_messages"):
                     self.rows = [
                         dict(message)
@@ -337,6 +345,8 @@ class AiBookingTests(unittest.TestCase):
                         }]
                 elif query.startswith("SELECT id FROM bookings"):
                     self.rows = []
+                elif query.startswith("UPDATE ai_conversations SET booking_state=%s"):
+                    self.repository.booking_state = params[0]
                 elif query.startswith("UPDATE ai_conversations SET booking_draft=%s"):
                     self.repository.booking_draft = params[0]
                     self.rowcount = 1
@@ -398,6 +408,7 @@ class AiBookingTests(unittest.TestCase):
                 "ai_enabled": "1",
                 "ai_model": "gpt-4o-mini",
             }),
+            patch.object(website, "nairobi_today", return_value=date(2026, 12, 6)),
             patch.object(website, "db", side_effect=repository.connect),
             patch.object(website, "call_configured_ai", return_value=tool_response) as ai_call,
             patch.object(website, "load_email_settings", return_value={"notify_bookings": "0"}),
@@ -407,12 +418,58 @@ class AiBookingTests(unittest.TestCase):
         ):
             staged = client.post(
                 "/api/ai/chat",
-                json={"message": "I want to book a room"},
+                json={
+                    "message": (
+                        "My full name is John Doe, I'll be coming tomorrow to stay "
+                        "for a day. I'm coming alone. Any apartment can work."
+                    ),
+                },
             )
             self.assertEqual(staged.status_code, 200)
             self.assertIsNotNone(repository.booking_draft)
             self.assertIsNone(repository.booking_status)
             self.assertEqual(repository.commits, 2)
+            context = ai_call.call_args.kwargs["conversation_context"]
+            self.assertEqual(context["local_today"], "2026-12-06")
+            self.assertEqual(context["booking_state"]["guest_name"], "John Doe")
+            self.assertEqual(context["booking_state"]["check_in"], "2026-12-07")
+            self.assertEqual(context["booking_state"]["check_out"], "2026-12-08")
+            self.assertEqual(context["booking_state"]["guests"], 1)
+            self.assertIsNone(context["booking_state"]["apartment_id"])
+            self.assertEqual(
+                context["live_availability"]["available"][0]["price_per_night"],
+                "4000.00",
+            )
+            persisted_state = json.loads(repository.booking_state)
+            self.assertEqual(persisted_state["guest_name"], "John Doe")
+            self.assertEqual(persisted_state["check_out"], "2026-12-08")
+
+            changed_dates = client.post(
+                "/api/ai/chat",
+                json={
+                    "message": (
+                        "Actually, I want to stay from the 12th to the 13th "
+                        "of this month."
+                    ),
+                    "conversation_id": repository.conversation_uuid,
+                },
+            )
+            self.assertEqual(changed_dates.status_code, 200)
+            updated_context = ai_call.call_args.kwargs["conversation_context"]
+            self.assertEqual(updated_context["booking_state"]["guest_name"], "John Doe")
+            self.assertEqual(updated_context["booking_state"]["guests"], 1)
+            self.assertEqual(
+                updated_context["booking_state"]["check_in"],
+                "2026-12-12",
+            )
+            self.assertEqual(
+                updated_context["booking_state"]["check_out"],
+                "2026-12-13",
+            )
+            self.assertEqual(
+                json.loads(repository.booking_state)["check_out"],
+                "2026-12-13",
+            )
 
             submitted = client.post(
                 "/api/ai/chat",
@@ -425,7 +482,7 @@ class AiBookingTests(unittest.TestCase):
         self.assertEqual(submitted.status_code, 200)
         self.assertEqual(repository.booking_status, "Pending")
         self.assertIn("pending review", submitted.get_json()["reply"])
-        self.assertEqual(ai_call.call_count, 1)
+        self.assertEqual(ai_call.call_count, 2)
         notify.assert_called_once()
 
 
