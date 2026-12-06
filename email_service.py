@@ -152,10 +152,15 @@ def send_resend_email(
                 )
             response_data = json.loads(response.read().decode("utf-8"))
     except HTTPError as exc:
-        if exc.code in (401, 403):
+        if exc.code == 401:
             message = (
-                "Resend authentication or sender authorization failed. "
-                "Check the API key and verified sender address."
+                "Resend rejected the API key (HTTP 401). Verify it is active "
+                "and belongs to the correct Resend account."
+            )
+        elif exc.code == 403:
+            message = (
+                "Resend denied the request (HTTP 403). Check API key "
+                "permissions and verified sender authorization."
             )
         elif exc.code >= 500:
             message = f"Resend service error (HTTP {exc.code}); retry later."
@@ -164,6 +169,7 @@ def send_resend_email(
                 f"Resend rejected the email (HTTP {exc.code}). "
                 "Check the sender and recipient settings."
             )
+        exc.close()
         raise EmailDeliveryError(
             message
         ) from exc

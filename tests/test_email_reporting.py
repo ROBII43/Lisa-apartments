@@ -4,6 +4,7 @@ import os
 import unittest
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from urllib.error import HTTPError
 from unittest.mock import MagicMock, Mock, patch
 from zoneinfo import ZoneInfo
 
@@ -118,6 +119,41 @@ class EmailServiceTests(unittest.TestCase):
                 "<p>Message</p>",
                 "Message",
             )
+
+    @patch.dict(
+        os.environ,
+        {
+            "RESEND_API_KEY": "test-resend-key",
+            "RESEND_FROM_EMAIL": "onboarding@resend.dev",
+        },
+    )
+    @patch("email_service.urlopen")
+    def test_resend_authentication_and_sender_errors_are_distinguished(
+        self, urlopen
+    ):
+        for status_code, expected_message in (
+            (401, "API key \\(HTTP 401\\)"),
+            (403, "API key permissions.*sender authorization"),
+        ):
+            with self.subTest(status_code=status_code):
+                urlopen.side_effect = HTTPError(
+                    "https://api.resend.com/emails",
+                    status_code,
+                    "Rejected",
+                    {},
+                    None,
+                )
+                with self.assertRaisesRegex(
+                    email_service.EmailDeliveryError,
+                    expected_message,
+                ):
+                    email_service.send_email(
+                        {"provider": "resend"},
+                        "guest@example.net",
+                        "Test subject",
+                        "<p>Message</p>",
+                        "Message",
+                    )
 
     @patch("email_service.urlopen")
     def test_encrypted_dashboard_resend_key_overrides_environment_key(self, urlopen):
