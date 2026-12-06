@@ -1,0 +1,378 @@
+import json
+import unittest
+from datetime import date, timedelta
+from decimal import Decimal
+from unittest.mock import Mock, patch
+
+import app as website
+
+
+class AvailabilityCursor:
+    def __init__(self, rooms=None, busy_ids=()):
+        self.rooms = rooms or [{
+            "id": 7,
+            "name": "Room 7",
+            "capacity": 2,
+            "price_per_night": Decimal("4000.00"),
+        }]
+        self.busy_ids = set(busy_ids)
+        self.rows = []
+
+    def execute(self, query, params=()):
+        if query.startswith("SELECT id, name, capacity, price_per_night"):
+            apartment_id = params[0] if params else None
+            self.rows = [
+                room for room in self.rooms
+                if apartment_id is None or room["id"] == apartment_id
+            ]
+        elif query.startswith("SELECT id FROM bookings"):
+            self.rows = [(1,)] if params[0] in self.busy_ids else []
+        else:
+            self.rows = []
+
+    def fetchall(self):
+        return self.rows
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+
+class AiBookingTests(unittest.TestCase):
+    def booking_arguments(self, **overrides):
+        arguments = {
+            "guest_name": "Amina Guest",
+            "guest_phone": "+254700000000",
+            "guest_email": None,
+            "apartment_id": 7,
+            "check_in": (date.today() + timedelta(days=14)).isoformat(),
+            "check_out": (date.today() + timedelta(days=17)).isoformat(),
+            "check_in_time": None,
+            "check_out_time": None,
+            "guests": 2,
+            "notes": None,
+        }
+        arguments.update(overrides)
+        return arguments
+
+    def test_booking_validation_uses_live_availability_and_capacity(self):
+        cursor = AvailabilityCursor()
+        booking, selected = website._validate_ai_booking(
+            self.booking_arguments(),
+            cursor,
+        )
+
+        self.assertEqual(selected["name"], "Room 7")
+        self.assertEqual(booking["guests"], 2)
+
+        with self.assertRaisesRegex(ValueError, "No listed apartments"):
+            website._validate_ai_booking(
+                self.booking_arguments(guests=3, apartment_id=None),
+                cursor,
+            )
+
+        busy_cursor = AvailabilityCursor(
+            rooms=[
+                {
+                    "id": 7,
+                    "name": "Room 7",
+                    "capacity": 2,
+                    "price_per_night": Decimal("4000.00"),
+                },
+                {
+                    "id": 8,
+                    "name": "Room 8",
+                    "capacity": 2,
+                    "price_per_night": Decimal("4500.00"),
+                },
+            ],
+            busy_ids={7},
+        )
+        with self.assertRaisesRegex(ValueError, "unavailable or too small"):
+            website._validate_ai_booking(
+                self.booking_arguments(),
+                busy_cursor,
+            )
+
+    def test_confirmation_requires_an_explicit_confirmation_message(self):
+        self.assertEqual(website._ai_confirmation_intent("CONFIRM"), "confirm")
+        self.assertEqual(website._ai_confirmation_intent("Yes, please"), "confirm")
+        self.assertEqual(website._ai_confirmation_intent("Cancel request"), "cancel")
+        self.assertIsNone(
+            website._ai_confirmation_intent("Yes, but change the dates first")
+        )
+
+    def test_confirmed_chat_request_is_saved_as_pending_once(self):
+        class SubmitCursor(AvailabilityCursor):
+            def __init__(self, claim_rowcount=1):
+                super().__init__()
+                self.rowcount = 0
+                self.claim_rowcount = claim_rowcount
+                self.lastrowid = None
+                self.queries = []
+
+            def execute(self, query, params=()):
+                self.queries.append((query, params))
+                if query.startswith("UPDATE ai_conversations SET booking_draft=NULL"):
+                    self.rowcount = self.claim_rowcount
+                    return
+                if query.startswith("INSERT INTO bookings"):
+                    self.lastrowid = 101
+                    self.rowcount = 1
+                    return
+                if query.startswith("INSERT INTO booking_status_history"):
+                    self.rowcount = 1
+                    return
+                super().execute(query, params)
+
+        class Connection:
+            def __init__(self):
+                self.commits = 0
+                self.rollbacks = 0
+
+            def commit(self):
+                self.commits += 1
+
+            def rollback(self):
+                self.rollbacks += 1
+
+        validation_cursor = AvailabilityCursor()
+        booking, selected = website._validate_ai_booking(
+            self.booking_arguments(),
+            validation_cursor,
+        )
+        draft = website._ai_booking_draft_json(booking, selected)
+        cursor = SubmitCursor()
+        connection = Connection()
+
+        with (
+            patch.object(
+                website,
+                "load_email_settings",
+                return_value={"notify_bookings": "0"},
+            ),
+            patch.object(website, "email_logo_url", return_value=""),
+            patch.object(website, "record_system_log"),
+        ):
+            result = website._submit_ai_booking_draft(
+                connection,
+                cursor,
+                55,
+                draft,
+            )
+
+        self.assertEqual(result["booking"]["status"], "Pending")
+        self.assertIn("not a confirmed booking", result["reply"])
+        self.assertTrue(any("VALUES" in query and "'Pending'" in query for query, _ in cursor.queries))
+        self.assertEqual(connection.commits, 1)
+
+        duplicate_cursor = SubmitCursor(claim_rowcount=0)
+        duplicate_result = website._submit_ai_booking_draft(
+            connection,
+            duplicate_cursor,
+            55,
+            draft,
+        )
+        self.assertNotIn("booking", duplicate_result)
+        self.assertFalse(any(query.startswith("INSERT INTO bookings") for query, _ in duplicate_cursor.queries))
+
+    @patch.dict("os.environ", {"AI_API_KEY": "test-key"}, clear=False)
+    @patch("app.urllib.request.urlopen")
+    def test_configured_ai_receives_history_and_booking_tools(self, urlopen):
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = json.dumps({
+            "choices": [{
+                "message": {
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "call-1",
+                        "type": "function",
+                        "function": {
+                            "name": "check_availability",
+                            "arguments": "{}",
+                        },
+                    }],
+                },
+            }],
+        }).encode("utf-8")
+        urlopen.return_value = response
+
+        result = website.call_configured_ai(
+            {
+                "ai_provider": "OpenAI",
+                "ai_model": "gpt-4o-mini",
+                "ai_business_description": "",
+                "ai_accommodation_info": "",
+                "ai_policies": "",
+            },
+            "Can I book?",
+            [],
+            [],
+            history=[{"role": "user", "content": "Can I book?"}],
+            tools=website.AI_CHAT_TOOLS,
+        )
+
+        self.assertEqual(result["tool_calls"][0]["id"], "call-1")
+        sent = json.loads(urlopen.call_args.args[0].data)
+        self.assertEqual(sent["messages"][-1]["content"], "Can I book?")
+        self.assertEqual(
+            {tool["function"]["name"] for tool in sent["tools"]},
+            {"check_availability", "prepare_booking_request"},
+        )
+        self.assertEqual(sent["model"], "gpt-4o-mini")
+
+    def test_chat_stages_then_submits_only_after_explicit_confirmation(self):
+        class Repository:
+            def __init__(self):
+                self.conversation_id = 55
+                self.conversation_uuid = "conversation-uuid"
+                self.booking_draft = None
+                self.messages = []
+                self.booking_status = None
+                self.apartment = {
+                    "id": 7,
+                    "name": "Room 7",
+                    "description": "Comfortable room",
+                    "capacity": 2,
+                    "price_per_night": Decimal("4000.00"),
+                    "amenities": "Wi-Fi",
+                }
+
+            def connect(self):
+                return Connection(self)
+
+        class Cursor:
+            def __init__(self, repository):
+                self.repository = repository
+                self.rows = []
+                self.lastrowid = None
+                self.rowcount = 0
+
+            def execute(self, query, params=()):
+                self.rows = []
+                if query.startswith("SELECT id, conversation_uuid, booking_draft"):
+                    self.rows = [{
+                        "id": self.repository.conversation_id,
+                        "conversation_uuid": self.repository.conversation_uuid,
+                        "booking_draft": self.repository.booking_draft,
+                    }]
+                elif query.startswith("INSERT INTO ai_conversations"):
+                    self.lastrowid = self.repository.conversation_id
+                    self.repository.conversation_uuid = params[0]
+                elif query.startswith("INSERT INTO ai_messages"):
+                    self.repository.messages.append({
+                        "role": "customer" if "'customer'" in query else "assistant",
+                        "message": params[1],
+                    })
+                elif query.startswith("SELECT id, name, description"):
+                    self.rows = [self.repository.apartment]
+                elif query.startswith("SELECT question, answer FROM faqs"):
+                    self.rows = []
+                elif query.startswith("SELECT role, message FROM ai_messages"):
+                    self.rows = [
+                        dict(message)
+                        for message in self.repository.messages[-params[1]:]
+                    ]
+                elif query.startswith("SELECT id, name, capacity, price_per_night"):
+                    apartment_id = params[0] if params else None
+                    if apartment_id is None or apartment_id == self.repository.apartment["id"]:
+                        self.rows = [{
+                            key: self.repository.apartment[key]
+                            for key in ("id", "name", "capacity", "price_per_night")
+                        }]
+                elif query.startswith("SELECT id FROM bookings"):
+                    self.rows = []
+                elif query.startswith("UPDATE ai_conversations SET booking_draft=%s"):
+                    self.repository.booking_draft = params[0]
+                    self.rowcount = 1
+                elif query.startswith("UPDATE ai_conversations SET booking_draft=NULL"):
+                    self.rowcount = int(
+                        self.repository.booking_draft == params[-1]
+                    )
+                    if self.rowcount:
+                        self.repository.booking_draft = None
+                elif query.startswith("INSERT INTO bookings"):
+                    self.repository.booking_status = "Pending"
+                    self.lastrowid = 101
+                    self.rowcount = 1
+                elif query.startswith("INSERT INTO booking_status_history"):
+                    self.rowcount = 1
+
+            def fetchone(self):
+                return self.rows[0] if self.rows else None
+
+            def fetchall(self):
+                return self.rows
+
+            def close(self):
+                pass
+
+        class Connection:
+            def __init__(self, repository):
+                self.repository = repository
+
+            def cursor(self, **_kwargs):
+                return Cursor(self.repository)
+
+            def commit(self):
+                pass
+
+            def rollback(self):
+                pass
+
+            def close(self):
+                pass
+
+        repository = Repository()
+        client = website.app.test_client()
+        arguments = self.booking_arguments()
+        tool_response = {
+            "tool_calls": [{
+                "id": "prepare-1",
+                "type": "function",
+                "function": {
+                    "name": "prepare_booking_request",
+                    "arguments": json.dumps(arguments),
+                },
+            }],
+        }
+
+        with (
+            patch.object(website, "load_ai_settings", return_value={
+                **website.AI_DEFAULT_SETTINGS,
+                "ai_enabled": "1",
+                "ai_model": "gpt-4o-mini",
+            }),
+            patch.object(website, "db", side_effect=repository.connect),
+            patch.object(website, "call_configured_ai", return_value=tool_response) as ai_call,
+            patch.object(website, "load_email_settings", return_value={"notify_bookings": "0"}),
+            patch.object(website, "email_logo_url", return_value=""),
+            patch.object(website, "notify_new_booking") as notify,
+            patch.object(website, "record_system_log"),
+        ):
+            staged = client.post(
+                "/api/ai/chat",
+                json={"message": "I want to book a room"},
+            )
+            self.assertEqual(staged.status_code, 200)
+            self.assertIsNotNone(repository.booking_draft)
+            self.assertIsNone(repository.booking_status)
+
+            submitted = client.post(
+                "/api/ai/chat",
+                json={
+                    "message": "CONFIRM",
+                    "conversation_id": repository.conversation_uuid,
+                },
+            )
+
+        self.assertEqual(submitted.status_code, 200)
+        self.assertEqual(repository.booking_status, "Pending")
+        self.assertIn("pending review", submitted.get_json()["reply"])
+        self.assertEqual(ai_call.call_count, 1)
+        notify.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

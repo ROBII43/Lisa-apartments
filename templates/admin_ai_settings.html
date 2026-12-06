@@ -3,7 +3,7 @@
 {% block content %}
 <section class="admin-wrap">
   <div class="admin-top"><div><span class="eyebrow">ASSISTANT CONFIGURATION</span><h1>AI settings</h1></div><a class="btn btn-outline-dark" href="{{ url_for('admin_dashboard') }}">Back to dashboard</a></div>
-  <p class="admin-panel-note">For OpenAI, set <code>AI_PROVIDER=OpenAI</code> and <code>AI_API_KEY</code> in Render. For an OpenAI-compatible service, set <code>AI_PROVIDER=OpenAI-compatible</code> and an HTTPS <code>AI_BASE_URL</code>. Set the model below or with <code>AI_MODEL</code>. API keys are never saved in TiDB or shown here. Visitor messages and the approved apartment/FAQ data are sent to the configured provider when the assistant is enabled.</p>
+  <p class="admin-panel-note">For OpenAI, set <code>AI_PROVIDER=OpenAI</code> and <code>AI_API_KEY</code> in Render; the default model is <code>gpt-4o-mini</code>. For an OpenAI-compatible service, set <code>AI_PROVIDER=OpenAI-compatible</code>, an HTTPS <code>AI_BASE_URL</code>, and a tool-calling-capable model. API keys are never saved in TiDB or shown here. When enabled, guest messages (including booking details they choose to share), and approved listing/FAQ data are sent to the configured AI provider. The assistant checks live availability and submits only a pending booking request after the guest reviews the details and replies CONFIRM; management must still confirm the stay.</p>
   <form method="post" action="{{ url_for('admin_ai_settings') }}" class="settings-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <label class="checkbox-label"><input type="checkbox" name="ai_enabled" {% if ai_settings.ai_enabled=='1' %}checked{% endif %}> Enable website AI assistant</label>

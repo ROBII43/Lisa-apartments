@@ -284,6 +284,12 @@ def _ensure_schema_locked():
                 column,
                 definition,
             )
+        _add_column_if_missing(
+            cursor,
+            "ai_conversations",
+            "booking_draft",
+            "MEDIUMTEXT NULL",
+        )
         _create_index_if_missing(
             cursor,
             "email_logs",
