@@ -1,9 +1,13 @@
+import base64
+import json
 import os
 import re
 import smtplib
 import ssl
 from email.message import EmailMessage
 from email.utils import formataddr
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 
 EMAIL_PATTERN = re.compile(
@@ -42,12 +46,94 @@ def parse_recipients(primary, additional):
     return recipients
 
 
+def send_resend_email(
+    api_key,
+    sender_email,
+    sender_name,
+    recipient,
+    subject,
+    html_body,
+    text_body,
+    attachments,
+    timeout,
+):
+    if not valid_email(sender_email) or not valid_email(recipient):
+        raise RuntimeError("Resend sender or recipient email address is invalid.")
+
+    payload = {
+        "from": formataddr((sender_name, sender_email)),
+        "to": [recipient],
+        "subject": subject,
+        "html": html_body,
+        "text": text_body,
+    }
+    if attachments:
+        payload["attachments"] = [
+            {
+                "filename": filename,
+                "content": base64.b64encode(content).decode("ascii"),
+                "content_type": content_type,
+            }
+            for filename, content_type, content in attachments
+        ]
+
+    request = Request(
+        "https://api.resend.com/emails",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            if not 200 <= response.status < 300:
+                raise EmailDeliveryError(
+                    f"Resend API returned HTTP {response.status}."
+                )
+    except HTTPError as exc:
+        raise EmailDeliveryError(
+            f"Resend API rejected the email with HTTP {exc.code}."
+        ) from exc
+    except (URLError, TimeoutError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        raise EmailDeliveryError(
+            f"Could not connect to the Resend API: {reason}"
+        ) from exc
+
+
 def send_email(settings, recipient, subject, html_body, text_body, attachments=()):
+    sender_name = str(settings.get("sender_name") or "Lisa Apartments").strip()
+    resend_api_key = os.getenv("RESEND_API_KEY", "").strip()
+    if resend_api_key:
+        sender_email = (
+            os.getenv("RESEND_FROM_EMAIL", "").strip()
+            or str(settings.get("sender_email") or "").strip()
+        )
+        try:
+            timeout = int(os.getenv("EMAIL_TIMEOUT", os.getenv("SMTP_TIMEOUT", "20")))
+        except ValueError as exc:
+            raise RuntimeError("Email timeout must be a positive integer.") from exc
+        if timeout < 1:
+            raise RuntimeError("Email timeout must be a positive integer.")
+        send_resend_email(
+            resend_api_key,
+            sender_email,
+            sender_name,
+            recipient,
+            subject,
+            html_body,
+            text_body,
+            attachments,
+            timeout,
+        )
+        return
+
     host = str(settings.get("smtp_host") or "").strip()
     port = int(settings.get("smtp_port") or 587)
     username = str(settings.get("smtp_username") or "").strip()
     sender_email = str(settings.get("sender_email") or "").strip()
-    sender_name = str(settings.get("sender_name") or "Lisa Apartments").strip()
     password = os.getenv("SMTP_PASSWORD", "")
     timeout = int(os.getenv("SMTP_TIMEOUT", "20"))
 

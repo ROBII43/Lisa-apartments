@@ -1,8 +1,10 @@
+import base64
+import json
 import os
 import unittest
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 from zoneinfo import ZoneInfo
 
 import app as website
@@ -37,7 +39,60 @@ class EmailServiceTests(unittest.TestCase):
         self.assertLessEqual(len(first), 255)
         self.assertNotIn("@", first)
 
-    @patch.dict(os.environ, {"SMTP_PASSWORD": "test-password"})
+    @patch.dict(
+        os.environ,
+        {
+            "RESEND_API_KEY": "test-resend-key",
+            "RESEND_FROM_EMAIL": "onboarding@resend.dev",
+            "SMTP_PASSWORD": "",
+            "EMAIL_TIMEOUT": "20",
+        },
+    )
+    @patch("email_service.urlopen")
+    def test_resend_api_delivery_includes_content_and_attachments(self, urlopen):
+        response = MagicMock()
+        response.status = 200
+        response.__enter__.return_value = response
+        urlopen.return_value = response
+        attachment = b"report contents"
+
+        email_service.send_email(
+            {"sender_name": "Lisa Apartments"},
+            "guest@example.net",
+            "Test subject",
+            "<p>Message</p>",
+            "Message",
+            (("report.txt", "text/plain", attachment),),
+        )
+
+        request = urlopen.call_args.args[0]
+        self.assertEqual(request.full_url, "https://api.resend.com/emails")
+        self.assertEqual(
+            request.get_header("Authorization"),
+            "Bearer test-resend-key",
+        )
+        self.assertEqual(urlopen.call_args.kwargs["timeout"], 20)
+        payload = json.loads(request.data)
+        self.assertEqual(payload["from"], "Lisa Apartments <onboarding@resend.dev>")
+        self.assertEqual(payload["to"], ["guest@example.net"])
+        self.assertEqual(payload["subject"], "Test subject")
+        self.assertEqual(payload["html"], "<p>Message</p>")
+        self.assertEqual(payload["text"], "Message")
+        self.assertEqual(
+            payload["attachments"],
+            [
+                {
+                    "filename": "report.txt",
+                    "content": base64.b64encode(attachment).decode("ascii"),
+                    "content_type": "text/plain",
+                }
+            ],
+        )
+
+    @patch.dict(
+        os.environ,
+        {"RESEND_API_KEY": "", "SMTP_PASSWORD": "test-password"},
+    )
     @patch("email_service.ssl.create_default_context")
     @patch("email_service.smtplib.SMTP")
     def test_starttls_delivery_uses_configured_authentication(
@@ -71,7 +126,7 @@ class EmailServiceTests(unittest.TestCase):
         smtp.login.assert_called_once_with("sender@example.com", "test-password")
         smtp.send_message.assert_called_once()
 
-    @patch.dict(os.environ, {"SMTP_PASSWORD": ""})
+    @patch.dict(os.environ, {"RESEND_API_KEY": "", "SMTP_PASSWORD": ""})
     def test_smtp_authentication_requires_environment_password(self):
         with self.assertRaisesRegex(RuntimeError, "SMTP_PASSWORD"):
             email_service.send_email(

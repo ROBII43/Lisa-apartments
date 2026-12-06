@@ -187,7 +187,7 @@
   {% if session.admin_role == 'super_admin' %}
   <section class="admin-panel" id="email-settings">
     <div class="admin-panel-heading"><div><span class="eyebrow">DELIVERY CONFIGURATION</span><h2>Email notification settings</h2></div></div>
-    <p class="admin-panel-note">SMTP passwords are never saved in TiDB or displayed here. Set <code>SMTP_PASSWORD</code> as a Render secret environment variable. Gmail requires an app password.</p>
+    <p class="admin-panel-note">Email credentials are never saved in TiDB or displayed here. Set <code>RESEND_API_KEY</code> as a Render secret to send through Resend; when configured, it takes priority over SMTP. Set <code>RESEND_FROM_EMAIL</code> to the verified sender address. Without a Resend key, SMTP uses <code>SMTP_PASSWORD</code>.</p>
     <form method="post" action="{{ url_for('update_email_settings') }}" class="settings-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <div class="admin-edit-form">
@@ -199,7 +199,7 @@
         <label>Sender email<input name="sender_email" type="email" value="{{ email_settings.sender_email }}"></label>
         <label>Sender display name<input name="sender_name" value="{{ email_settings.sender_name }}" maxlength="150"></label>
       </div>
-      <p class="admin-panel-note">SMTP password status: <strong>{{ 'configured in this process' if smtp_password_configured else 'not configured' }}</strong>. For Render, add it to the web service and cron job environment.</p>
+      <p class="admin-panel-note">Resend API key: <strong>{{ 'configured' if resend_api_key_configured else 'not configured' }}</strong>; SMTP password: <strong>{{ 'configured' if smtp_password_configured else 'not configured' }}</strong>. Add the relevant secret to both the Render web service and cron job environment.</p>
       <div class="email-notification-toggles">
         <label class="checkbox-label"><input type="checkbox" name="notify_bookings" {% if email_settings.notify_bookings == '1' %}checked{% endif %}> Booking notifications</label>
         <label class="checkbox-label"><input type="checkbox" name="notify_contacts" {% if email_settings.notify_contacts == '1' %}checked{% endif %}> Contact notifications</label>

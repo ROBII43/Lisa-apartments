@@ -76,7 +76,10 @@ DEFAULT_EMAIL_SETTINGS = {
     "smtp_host": os.getenv("SMTP_HOST", ""),
     "smtp_port": os.getenv("SMTP_PORT", "587"),
     "smtp_username": os.getenv("SMTP_USERNAME", ""),
-    "sender_email": os.getenv("SMTP_SENDER_EMAIL", ""),
+    "sender_email": os.getenv(
+        "RESEND_FROM_EMAIL",
+        os.getenv("SMTP_SENDER_EMAIL", ""),
+    ),
     "sender_name": os.getenv("SMTP_SENDER_NAME", "Lisa Apartments"),
     "notify_bookings": "1",
     "notify_contacts": "1",
@@ -3159,7 +3162,18 @@ def admin_system_health():
         "warning" if ai_settings["ai_enabled"] == "1" and ai_configured
         else "not configured"
     )
-    email_status = "healthy" if os.getenv("SMTP_PASSWORD") else "not configured"
+    resend_configured = bool(os.getenv("RESEND_API_KEY"))
+    smtp_configured = bool(os.getenv("SMTP_PASSWORD"))
+    email_status = (
+        "healthy" if resend_configured or smtp_configured else "not configured"
+    )
+    email_status_detail = (
+        "Resend API key configured"
+        if resend_configured
+        else "SMTP password configured"
+        if smtp_configured
+        else "No email provider secret configured"
+    )
     cloudinary_status = (
         "healthy" if all([
             os.getenv("CLOUDINARY_CLOUD_NAME"),
@@ -3170,7 +3184,7 @@ def admin_system_health():
     health = {
         "Application": ("healthy", "Running"),
         "Database": (db_status, f"{db_response_ms} ms" if db_response_ms is not None else "Unavailable"),
-        "Email": (email_status, "SMTP secret configured" if email_status == "healthy" else "SMTP password not configured"),
+        "Email": (email_status, email_status_detail),
         "Cloudinary": (cloudinary_status, "Credentials configured" if cloudinary_status == "healthy" else "Credentials not configured"),
         "AI": (
             ai_status,
@@ -3384,6 +3398,7 @@ def admin_dashboard():
         all_faqs=all_faqs,
         site_images=site_images,
         email_settings=email_settings,
+        resend_api_key_configured=bool(os.getenv("RESEND_API_KEY")),
         smtp_password_configured=bool(os.getenv("SMTP_PASSWORD")),
         email_logs=email_logs,
         pending_email_count=sum(
@@ -3529,7 +3544,8 @@ def update_email_settings():
         cursor.close()
         connection.close()
     flash(
-        "Email settings saved. Set or update SMTP_PASSWORD in Render to change the SMTP password.",
+        "Email settings saved. Set RESEND_API_KEY in Render to use Resend, "
+        "or SMTP_PASSWORD to use SMTP.",
         "success",
     )
     return admin_section("email-settings")
