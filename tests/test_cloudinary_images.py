@@ -180,7 +180,10 @@ class CloudinaryImageWorkflowTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 302)
         with client.session_transaction() as session:
-            messages = [message for _category, message in session["_flashes"]]
+            messages = [
+                message
+                for _category, message in session["_admin_flash_messages"]
+            ]
         self.assertIn("CLOUDINARY_CLOUD_NAME", messages[0])
         self.assertIn("CLOUDINARY_API_KEY", messages[0])
         self.assertIn("CLOUDINARY_API_SECRET", messages[0])

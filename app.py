@@ -30,7 +30,8 @@ from cloudinary.exceptions import Error as CloudinaryError
 from flask import (
     Flask,
     abort,
-    flash,
+    flash as flask_flash,
+    get_flashed_messages as flask_get_flashed_messages,
     has_request_context,
     jsonify,
     redirect,
@@ -78,6 +79,40 @@ app.config["BACKGROUND_TASK_LOCK_MINUTES"] = 60
 _background_scheduler_guard = Lock()
 _background_scheduler_stop = Event()
 _background_scheduler_thread = None
+
+
+def _is_admin_page():
+    return bool(
+        has_request_context()
+        and (
+            request.path == "/admin"
+            or request.path.startswith("/admin/")
+        )
+    )
+
+
+def flash(message, category="message"):
+    if _is_admin_page():
+        messages = list(session.get("_admin_flash_messages", ()))
+        messages.append((category or "message", str(message)))
+        session["_admin_flash_messages"] = messages[-10:]
+        return
+    flask_flash(message, category)
+
+
+@app.template_global()
+def consume_flash_messages():
+    if not has_request_context():
+        return []
+    if _is_admin_page():
+        messages = flask_get_flashed_messages(with_categories=True)
+        messages.extend(session.pop("_admin_flash_messages", []))
+        return messages
+    if session.get("admin_id"):
+        session.pop("_flashes", None)
+        return []
+    return flask_get_flashed_messages(with_categories=True)
+
 
 DEFAULT_EMAIL_SETTINGS = {
     "provider": os.getenv("EMAIL_PROVIDER", "smtp").strip().lower(),

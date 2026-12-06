@@ -59,7 +59,7 @@
     </nav>
   </header>
 
-  {% with messages = get_flashed_messages(with_categories=true) %}
+  {% with messages = consume_flash_messages() %}
     {% if messages %}
       <div class="flash-wrap" role="status" aria-live="polite">
         {% for category, message in messages %}

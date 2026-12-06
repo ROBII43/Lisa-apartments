@@ -57,6 +57,47 @@ class AdminControlTests(unittest.TestCase):
     def test_background_log_context_does_not_require_http_request(self):
         self.assertIsNone(website.safe_client_ip())
 
+    def test_admin_flash_messages_are_scoped_to_admin_pages(self):
+        with website.app.test_request_context("/admin/email-settings"):
+            website.session["admin_id"] = 1
+            website.flash("Test email failed.", "error")
+            self.assertNotIn("_flashes", website.session)
+            self.assertEqual(
+                website.session["_admin_flash_messages"],
+                [("error", "Test email failed.")],
+            )
+
+        with website.app.test_request_context("/"):
+            website.session["admin_id"] = 1
+            website.session["_flashes"] = [("error", "Legacy admin error.")]
+            website.session["_admin_flash_messages"] = [
+                ("error", "Test email failed.")
+            ]
+
+            self.assertEqual(website.consume_flash_messages(), [])
+            self.assertNotIn("_flashes", website.session)
+            self.assertIn("_admin_flash_messages", website.session)
+
+        with website.app.test_request_context("/admin"):
+            website.session["_admin_flash_messages"] = [
+                ("error", "Test email failed.")
+            ]
+
+            self.assertEqual(
+                website.consume_flash_messages(),
+                [("error", "Test email failed.")],
+            )
+            self.assertNotIn("_admin_flash_messages", website.session)
+
+    def test_public_flash_messages_remain_visible_to_customers(self):
+        with website.app.test_request_context("/"):
+            website.flash("Your booking request was received.", "success")
+
+            self.assertEqual(
+                website.consume_flash_messages(),
+                [("success", "Your booking request was received.")],
+            )
+
     def test_booking_manager_cannot_open_ai_settings(self):
         cursor = Mock()
         cursor.fetchone.return_value = {
