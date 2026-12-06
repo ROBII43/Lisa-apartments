@@ -3074,8 +3074,14 @@ def call_configured_ai(settings, message, apartments, faqs, history=None, tools=
         if not content:
             raise RuntimeError("The AI provider returned an empty response.")
         return content
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError,
-            json.JSONDecodeError, KeyError, IndexError) as exc:
+    except urllib.error.HTTPError as exc:
+        status_code = exc.code
+        exc.close()
+        raise RuntimeError(
+            f"The configured AI provider returned HTTP {status_code}."
+        ) from exc
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError,
+            KeyError, IndexError) as exc:
         raise RuntimeError("The configured AI provider request failed.") from exc
 
 

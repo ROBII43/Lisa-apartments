@@ -507,6 +507,32 @@ class AdminControlTests(unittest.TestCase):
         self.assertEqual(request.get_header("Authorization"), "Bearer test-key")
         self.assertEqual(json.loads(request.data)["model"], "test-model")
 
+    @patch.dict("os.environ", {"AI_API_KEY": "test-key"}, clear=False)
+    @patch("app.urllib.request.urlopen")
+    def test_ai_provider_http_error_logs_status_without_response_body(self, urlopen):
+        urlopen.side_effect = website.urllib.error.HTTPError(
+            "https://api.openai.com/v1/chat/completions",
+            401,
+            "Unauthorized",
+            {},
+            io.BytesIO(b'{"error":"invalid API key"}'),
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "HTTP 401") as error:
+            website.call_configured_ai(
+                {
+                    "ai_provider": "OpenAI",
+                    "ai_model": "gpt-4o-mini",
+                    "ai_business_description": "",
+                    "ai_policies": "",
+                },
+                "Hello?",
+                [],
+                [],
+            )
+
+        self.assertNotIn("invalid API key", str(error.exception))
+
     @patch.object(
         website,
         "load_log_retention_settings",
