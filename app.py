@@ -708,8 +708,9 @@ def email_paragraph(value):
     return f"<p>{html.escape(str(value)).replace(chr(10), '<br>')}</p>"
 
 
-def email_logo_url():
-    connection = db()
+def email_logo_url(connection=None):
+    owns_connection = connection is None
+    connection = connection or db()
     cursor = connection.cursor()
     try:
         cursor.execute(
@@ -719,7 +720,8 @@ def email_logo_url():
         row = cursor.fetchone()
     finally:
         cursor.close()
-        connection.close()
+        if owns_connection:
+            connection.close()
     image_path = row[0] if row else ""
     if image_path.startswith("https://"):
         return image_path
@@ -774,7 +776,7 @@ def booking_email_details(booking):
     )
 
 
-def send_booking_received_email(settings, booking):
+def send_booking_received_email(settings, booking, logo_url=None):
     recipient = booking.get("guest_email")
     if not recipient:
         return
@@ -791,7 +793,11 @@ def send_booking_received_email(settings, booking):
         settings,
         recipient,
         subject,
-        branded_email("We received your request", body, email_logo_url()),
+        branded_email(
+            "We received your request",
+            body,
+            email_logo_url() if logo_url is None else logo_url,
+        ),
         (
             f"Hello {booking['guest_name']}, your request "
             f"{booking['booking_reference']} is pending review. "
@@ -806,7 +812,7 @@ def send_booking_received_email(settings, booking):
     )
 
 
-def booking_admin_message(booking, tokens):
+def booking_admin_message(booking, tokens, logo_url=None):
     dashboard_url = public_site_url("/admin#bookings")
     stored_content = (
         email_paragraph("A new accommodation request was submitted.")
@@ -857,7 +863,8 @@ def booking_admin_message(booking, tokens):
                 url_for("booking_email_action", token=tokens["reject"])
             )
         )
-    logo_url = email_logo_url()
+    if logo_url is None:
+        logo_url = email_logo_url()
     return {
         "subject": f"New booking request — {booking['booking_reference']}",
         "html": branded_email("New booking request", content, logo_url),
@@ -867,8 +874,8 @@ def booking_admin_message(booking, tokens):
     }
 
 
-def send_booking_admin_notification(settings, booking, tokens):
-    message = booking_admin_message(booking, tokens)
+def send_booking_admin_notification(settings, booking, tokens, logo_url=None):
+    message = booking_admin_message(booking, tokens, logo_url)
     return send_to_admins(
         settings,
         message["subject"],
@@ -882,12 +889,12 @@ def send_booking_admin_notification(settings, booking, tokens):
     )
 
 
-def notify_new_booking(settings, booking, tokens):
+def notify_new_booking(settings, booking, tokens, logo_url=None):
     try:
-        send_booking_received_email(settings, booking)
+        send_booking_received_email(settings, booking, logo_url)
         if settings.get("notify_bookings") != "1":
             return
-        send_booking_admin_notification(settings, booking, tokens)
+        send_booking_admin_notification(settings, booking, tokens, logo_url)
     except (MySQLConnectorError, RuntimeError, ValueError) as exc:
         app.logger.exception(
             "Could not prepare booking notification for %s: %s",
@@ -2180,6 +2187,7 @@ def book():
             "WHERE is_active=1 ORDER BY name"
         )
         apartments = cur.fetchall()
+        logo_url = email_logo_url(conn) if request.method == "POST" else ""
     finally:
         cur.close()
         conn.close()
@@ -2328,7 +2336,12 @@ def book():
             "status": "Pending",
             "created_at": datetime.now(REPORT_TIMEZONE),
         }
-        notify_new_booking(email_settings, booking_details, admin_tokens)
+        notify_new_booking(
+            email_settings,
+            booking_details,
+            admin_tokens,
+            logo_url=logo_url,
+        )
         flash(
             f"Request {booking_reference} received. Our team will contact you to confirm availability.",
             "success",

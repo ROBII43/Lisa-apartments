@@ -290,6 +290,19 @@ class BookingActionEmailTests(unittest.TestCase):
         }
         return self.ActionConnection(record, self.booking.copy())
 
+    def test_booking_email_logo_reuses_active_database_connection(self):
+        cursor = Mock()
+        cursor.fetchone.return_value = ("https://res.cloudinary.com/logo.png",)
+        connection = Mock()
+        connection.cursor.return_value = cursor
+
+        with patch.object(website, "db", side_effect=AssertionError("new connection")):
+            logo_url = website.email_logo_url(connection)
+
+        self.assertEqual(logo_url, "https://res.cloudinary.com/logo.png")
+        connection.close.assert_not_called()
+        cursor.close.assert_called_once()
+
     def test_action_tokens_are_not_persisted_in_email_log_content(self):
         booking = {
             "id": 8,
