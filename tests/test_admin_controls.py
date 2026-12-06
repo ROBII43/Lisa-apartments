@@ -2,6 +2,7 @@ import io
 import json
 import unittest
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from cryptography.fernet import Fernet
@@ -14,6 +15,15 @@ import email_service
 
 
 class AdminControlTests(unittest.TestCase):
+    @patch.dict("os.environ", {"GEMINI_API_KEY": "test-gemini-secret"})
+    def test_ai_error_redaction_removes_configured_secret(self):
+        message = website._redact_ai_error(
+            "Provider error included key test-gemini-secret in its response."
+        )
+
+        self.assertNotIn("test-gemini-secret", message)
+        self.assertIn("[REDACTED]", message)
+
     def test_column_migration_tolerates_another_worker_adding_it_first(self):
         class ConcurrentMigrationCursor:
             def __init__(self):
@@ -506,6 +516,208 @@ class AdminControlTests(unittest.TestCase):
         self.assertEqual(request.full_url, "https://api.openai.com/v1/chat/completions")
         self.assertEqual(request.get_header("Authorization"), "Bearer test-key")
         self.assertEqual(json.loads(request.data)["model"], "test-model")
+
+    @patch.dict(
+        "os.environ",
+        {
+            "AI_API_KEY": "openai-key",
+            "AI_MODEL": "",
+            "GEMINI_API_KEY": "gemini-key",
+        },
+        clear=False,
+    )
+    @patch("google.genai.Client")
+    def test_gemini_provider_uses_developer_api_key_and_records_usage(self, client_class):
+        client = client_class.return_value
+        client.interactions.create.return_value = SimpleNamespace(
+            steps=[],
+            output_text="Hello there.",
+            usage=SimpleNamespace(
+                total_input_tokens=12,
+                total_output_tokens=4,
+                total_tokens=16,
+            ),
+        )
+
+        result = website.call_configured_ai(
+            {
+                "ai_provider": "Gemini",
+                "ai_model": "gemini-test-model",
+                "ai_business_description": "",
+                "ai_policies": "",
+            },
+            "Tomorrow.",
+            [],
+            [],
+            history=[
+                {"role": "user", "content": "I need accommodation."},
+                {"role": "assistant", "content": "When are you planning to stay?"},
+                {"role": "user", "content": "Tomorrow."},
+            ],
+            tools=[],
+        )
+
+        self.assertEqual(result["content"], "Hello there.")
+        self.assertEqual(
+            result["_usage"],
+            {"input_tokens": 12, "output_tokens": 4, "total_tokens": 16},
+        )
+        client_class.assert_called_once_with(api_key="gemini-key")
+        request = client.interactions.create.call_args.kwargs
+        self.assertEqual(request["model"], "gemini-test-model")
+        self.assertFalse(request["store"])
+        self.assertEqual(request["timeout"], 12)
+        self.assertEqual(
+            request["input"],
+            [
+                {
+                    "type": "user_input",
+                    "content": [{"type": "text", "text": "I need accommodation."}],
+                },
+                {
+                    "type": "model_output",
+                    "content": [{"type": "text", "text": "When are you planning to stay?"}],
+                },
+                {
+                    "type": "user_input",
+                    "content": [{"type": "text", "text": "Tomorrow."}],
+                },
+            ],
+        )
+
+    @patch.dict("os.environ", {"GEMINI_API_KEY": "gemini-key"}, clear=False)
+    @patch("google.genai.Client")
+    def test_gemini_function_call_is_converted_to_existing_tool_contract(self, client_class):
+        step = SimpleNamespace(
+            type="function_call",
+            id="gemini-call-1",
+            name="check_availability",
+            arguments={"check_in": "2030-01-01"},
+            model_dump=lambda **_kwargs: {
+                "type": "function_call",
+                "id": "gemini-call-1",
+                "name": "check_availability",
+                "arguments": {"check_in": "2030-01-01"},
+            },
+        )
+        client = client_class.return_value
+        client.interactions.create.return_value = SimpleNamespace(
+            steps=[step],
+            output_text="",
+            usage=None,
+        )
+
+        result = website.call_configured_ai(
+            {
+                "ai_provider": "Gemini",
+                "ai_model": "gemini-test-model",
+                "ai_business_description": "",
+                "ai_policies": "",
+            },
+            "Are those dates available?",
+            [],
+            [],
+            history=[{"role": "user", "content": "Are those dates available?"}],
+            tools=website.AI_CHAT_TOOLS,
+        )
+
+        self.assertEqual(result["tool_calls"][0]["id"], "gemini-call-1")
+        self.assertEqual(
+            result["tool_calls"][0]["function"]["name"],
+            "check_availability",
+        )
+        self.assertEqual(
+            json.loads(result["tool_calls"][0]["function"]["arguments"]),
+            {"check_in": "2030-01-01"},
+        )
+        tool_declarations = client.interactions.create.call_args.kwargs["tools"]
+        self.assertEqual(
+            {tool["name"] for tool in tool_declarations},
+            {
+                "check_availability",
+                "prepare_booking_request",
+                "escalate_to_management",
+            },
+        )
+
+    def test_gemini_history_includes_function_result_for_followup_turn(self):
+        history = [
+            {"role": "user", "content": "Check these dates."},
+            {
+                "role": "assistant",
+                "content": "",
+                "_provider_steps": [{
+                    "type": "function_call",
+                    "id": "gemini-call-1",
+                    "name": "check_availability",
+                    "arguments": {"check_in": "2030-01-01"},
+                }],
+                "_provider_tool_names": {
+                    "gemini-call-1": "check_availability",
+                },
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "gemini-call-1",
+                "content": json.dumps({"available": [{"id": 7, "name": "Room 7"}]}),
+            },
+        ]
+
+        interaction_input = website._gemini_interaction_input(history)
+
+        self.assertEqual(interaction_input[1], {
+            "type": "function_call",
+            "id": "gemini-call-1",
+            "name": "check_availability",
+            "arguments": {"check_in": "2030-01-01"},
+        })
+        self.assertEqual(interaction_input[2], {
+            "type": "function_result",
+            "call_id": "gemini-call-1",
+            "name": "check_availability",
+            "result": {"available": [{"id": 7, "name": "Room 7"}]},
+        })
+
+    @patch("app.time.sleep")
+    @patch.dict("os.environ", {"GEMINI_API_KEY": "gemini-key"}, clear=False)
+    @patch("google.genai.Client")
+    def test_gemini_retries_temporary_rate_limit(self, client_class, _sleep):
+        from google.genai.errors import APIError
+
+        client = client_class.return_value
+        client.interactions.create.side_effect = [
+            APIError(429, {"message": "rate limited"}),
+            SimpleNamespace(steps=[], output_text="Hello.", usage=None),
+        ]
+
+        reply = website.call_configured_ai(
+            {"ai_provider": "Gemini", "ai_model": "gemini-test-model"},
+            "Hello",
+            [],
+            [],
+        )
+
+        self.assertEqual(reply, "Hello.")
+        self.assertEqual(client.interactions.create.call_count, 2)
+        _sleep.assert_called_once_with(0.5)
+
+    @patch("app.time.sleep")
+    @patch.dict("os.environ", {"GEMINI_API_KEY": "gemini-key"}, clear=False)
+    @patch("google.genai.Client")
+    def test_gemini_timeout_retries_then_returns_safe_error(self, client_class, sleep):
+        client = client_class.return_value
+        client.interactions.create.side_effect = TimeoutError("request timed out")
+
+        with self.assertRaisesRegex(RuntimeError, "request timed out"):
+            website.call_configured_ai(
+                {"ai_provider": "Gemini", "ai_model": "gemini-test-model"},
+                "Hello",
+                [],
+                [],
+            )
+
+        self.assertEqual(client.interactions.create.call_count, 3)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [0.5, 1.0])
 
     @patch.dict("os.environ", {"AI_API_KEY": "test-key"}, clear=False)
     @patch("app.urllib.request.urlopen")

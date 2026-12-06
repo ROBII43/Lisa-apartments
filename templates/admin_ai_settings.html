@@ -3,14 +3,18 @@
 {% block content %}
 <section class="admin-wrap">
   <div class="admin-top"><div><span class="eyebrow">ASSISTANT CONFIGURATION</span><h1>AI settings</h1></div><a class="btn btn-outline-dark" href="{{ url_for('admin_dashboard') }}">Back to dashboard</a></div>
-  <p class="admin-panel-note">For OpenAI, set <code>AI_PROVIDER=OpenAI</code> and <code>AI_API_KEY</code> in Render; the default model is <code>gpt-4o-mini</code>. For an OpenAI-compatible service, set <code>AI_PROVIDER=OpenAI-compatible</code>, an HTTPS <code>AI_BASE_URL</code>, and a tool-calling-capable model. API keys are never saved in TiDB or shown here. When enabled, guest messages (including booking details they choose to share), and approved listing/FAQ data are sent to the configured AI provider. The assistant checks live availability and submits only a pending booking request after the guest reviews the details and replies CONFIRM; management must still confirm the stay.</p>
+  <p class="admin-panel-note">For Gemini Developer API, set <code>AI_PROVIDER=Gemini</code>, <code>GEMINI_API_KEY</code>, and <code>AI_MODEL=gemini-3.5-flash-lite</code> in Render. This uses API-key authentication; Vertex AI credentials are not required. The selected provider and model can also be changed here. OpenAI remains available with <code>AI_API_KEY</code>; OpenAI-compatible providers use <code>AI_BASE_URL</code>. API keys are never saved in TiDB or shown here. Gemini's Free tier may use submitted content to improve Google products; use a paid tier if that is not acceptable. When enabled, guest messages and approved listing/FAQ data are sent to the configured provider. The assistant checks live availability and submits only a pending booking request after the guest reviews the details and replies CONFIRM; management must still confirm the stay.</p>
   <form method="post" action="{{ url_for('admin_ai_settings') }}" class="settings-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <label class="checkbox-label"><input type="checkbox" name="ai_enabled" {% if ai_settings.ai_enabled=='1' %}checked{% endif %}> Enable website AI assistant</label>
     <div class="admin-edit-form">
       <label>Assistant name<input name="ai_assistant_name" maxlength="150" value="{{ ai_settings.ai_assistant_name }}"></label>
-      <label>Provider<input name="ai_provider" maxlength="80" value="{{ ai_settings.ai_provider }}" placeholder="OpenAI or OpenAI-compatible"></label>
-      <label>Model<input name="ai_model" maxlength="150" value="{{ ai_settings.ai_model }}" placeholder="Provider model name"></label>
+      <label>Provider<select name="ai_provider">
+        <option value="Gemini" {% if ai_settings.ai_provider|lower in ['gemini', 'google gemini', 'google genai'] %}selected{% endif %}>Google Gemini</option>
+        <option value="OpenAI" {% if ai_settings.ai_provider|lower in ['openai', 'openai api'] %}selected{% endif %}>OpenAI</option>
+        <option value="OpenAI-compatible" {% if ai_settings.ai_provider|lower in ['openai-compatible', 'openai compatible'] %}selected{% endif %}>OpenAI-compatible</option>
+      </select></label>
+      <label>Model<input name="ai_model" maxlength="150" value="{{ ai_settings.ai_model }}" placeholder="e.g. gemini-3.5-flash-lite"></label>
       <label>Assistant tone<input name="ai_tone" maxlength="150" value="{{ ai_settings.ai_tone }}"></label>
       <label>Escalation email<input name="ai_escalation_email" type="email" value="{{ ai_settings.ai_escalation_email }}"></label>
       <label>Maximum conversation messages<input name="ai_max_conversation_messages" type="number" min="1" max="100" value="{{ ai_settings.ai_max_conversation_messages }}"></label>
@@ -20,7 +24,10 @@
       <label class="admin-field-full">FAQs and policies<textarea name="ai_faqs" rows="4">{{ ai_settings.ai_faqs }}</textarea></label>
       <label class="admin-field-full">Cancellation and booking policies<textarea name="ai_policies" rows="4">{{ ai_settings.ai_policies }}</textarea></label>
     </div>
-    <p>AI API key: <strong>{{ 'configured in this process' if ai_api_key_configured else 'not configured' }}</strong></p>
+    <p>API key (<code>{{ ai_key_environment_name }}</code>): <strong>{{ 'configured in Render' if ai_api_key_configured else 'not configured' }}</strong></p>
+    <p>API connection status: <strong>{{ ai_connection_status }}</strong></p>
+    <p>Successful AI requests in the last 30 days: <strong>{{ ai_requests_30d }}</strong></p>
+    <p><a href="{{ ai_logs_url }}">View AI usage and error logs</a> · <a href="{{ ai_conversations_url }}">View conversations and token usage</a></p>
     <button class="btn btn-dark">Save AI settings</button>
   </form>
 </section>

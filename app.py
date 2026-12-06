@@ -294,10 +294,10 @@ def utc_now_naive():
 
 AI_DEFAULT_SETTINGS = {
     "ai_enabled": "0",
-    "ai_provider": os.getenv("AI_PROVIDER", "OpenAI"),
-    "ai_model": os.getenv("AI_MODEL", "gpt-4o-mini"),
-    "ai_assistant_name": "Lisa Assistant",
-    "ai_welcome_message": "Hello! I can help you explore apartments, check dates and prepare a stay request.",
+    "ai_provider": os.getenv("AI_PROVIDER", "Gemini"),
+    "ai_model": os.getenv("AI_MODEL", ""),
+    "ai_assistant_name": "Lisa",
+    "ai_welcome_message": "Hey there! 😊 Welcome to Lisa Apartments. How are you doing today?",
     "ai_tone": "Warm and professional",
     "ai_business_description": "",
     "ai_accommodation_info": "",
@@ -363,6 +363,28 @@ AI_CHAT_TOOLS = [
                     "check_in", "check_out", "check_in_time", "check_out_time",
                     "guests", "notes",
                 ],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "escalate_to_management",
+            "description": (
+                "Forward the guest's concern to management only after the guest "
+                "explicitly asks for a human or agrees to have the message forwarded. "
+                "Never use for greetings or ordinary questions."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "reason": {
+                        "type": "string",
+                        "description": "A brief, factual reason for escalation.",
+                    },
+                },
+                "required": ["reason"],
                 "additionalProperties": False,
             },
         },
@@ -2970,12 +2992,357 @@ def load_ai_settings(connection=None):
             connection.close()
 
 
+GEMINI_DEFAULT_MODEL = "gemini-3.5-flash-lite"
+OPENAI_DEFAULT_MODEL = "gpt-4o-mini"
+AI_RETRYABLE_HTTP_STATUSES = {429, 500, 502, 503, 504}
+
+
+def _normalized_ai_provider(provider):
+    return str(provider or "").strip().lower()
+
+
+def _is_gemini_provider(provider):
+    return _normalized_ai_provider(provider) in {
+        "gemini",
+        "google gemini",
+        "google genai",
+    }
+
+
+def _ai_provider_api_key(provider):
+    return os.getenv(_ai_provider_api_key_name(provider), "").strip()
+
+
+def _ai_provider_api_key_name(provider):
+    return "GEMINI_API_KEY" if _is_gemini_provider(provider) else "AI_API_KEY"
+
+
+def _ai_provider_key_configured(provider):
+    return bool(_ai_provider_api_key(provider))
+
+
+def _redact_ai_error(value):
+    message = redacted_text(value)
+    for environment_name in ("GEMINI_API_KEY", "AI_API_KEY"):
+        api_key = os.getenv(environment_name, "").strip()
+        if api_key:
+            message = message.replace(api_key, "[REDACTED]")
+    return message
+
+
+def _configured_ai_model(settings, provider=None):
+    provider = provider or settings.get("ai_provider", "")
+    saved_model = str(settings.get("ai_model") or "").strip()
+    environment_model = os.getenv("AI_MODEL", "").strip()
+    is_gemini = _is_gemini_provider(provider)
+    if is_gemini and saved_model == OPENAI_DEFAULT_MODEL:
+        saved_model = ""
+    elif not is_gemini and saved_model == GEMINI_DEFAULT_MODEL:
+        saved_model = ""
+    return saved_model or environment_model or (
+        GEMINI_DEFAULT_MODEL if is_gemini else OPENAI_DEFAULT_MODEL
+    )
+
+
+def _normalize_gemini_schema(schema):
+    if isinstance(schema, list):
+        return [_normalize_gemini_schema(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+
+    normalized = {}
+    properties = schema.get("properties", {})
+    nullable_properties = {
+        name
+        for name, value in properties.items()
+        if isinstance(value, dict)
+        and isinstance(value.get("type"), list)
+        and "null" in value["type"]
+    }
+    for key, value in schema.items():
+        if key == "additionalProperties":
+            continue
+        if key == "required":
+            normalized[key] = [
+                name for name in value if name not in nullable_properties
+            ]
+            continue
+        if key == "type" and isinstance(value, list):
+            normalized[key] = next(
+                (item for item in value if item != "null"),
+                "string",
+            )
+            continue
+        normalized[key] = _normalize_gemini_schema(value)
+    return normalized
+
+
+def _gemini_function_declarations(tools):
+    declarations = []
+    for tool in tools or []:
+        function = tool.get("function", {})
+        declarations.append({
+            "type": "function",
+            "name": function["name"],
+            "description": function.get("description", ""),
+            "parameters": _normalize_gemini_schema(
+                function.get("parameters", {"type": "object"})
+            ),
+        })
+    return declarations
+
+
+def _gemini_interaction_input(history):
+    interaction_input = []
+    tool_names = {}
+    for message in history or []:
+        provider_steps = message.get("_provider_steps")
+        if provider_steps:
+            interaction_input.extend(provider_steps)
+            tool_names.update(message.get("_provider_tool_names", {}))
+            continue
+
+        role = message.get("role")
+        content = str(message.get("content") or "")
+        if role == "tool":
+            call_id = str(message.get("tool_call_id") or "")
+            function_name = tool_names.get(call_id)
+            if not function_name:
+                raise RuntimeError(
+                    "The Gemini function response could not be matched to its call."
+                )
+            try:
+                result = json.loads(content)
+            except json.JSONDecodeError:
+                result = {"result": content}
+            interaction_input.append({
+                "type": "function_result",
+                "call_id": call_id,
+                "name": function_name,
+                "result": result,
+            })
+        elif role == "user":
+            interaction_input.append({
+                "type": "user_input",
+                "content": [{"type": "text", "text": content}],
+            })
+        elif role == "assistant":
+            interaction_input.append({
+                "type": "model_output",
+                "content": [{"type": "text", "text": content}],
+            })
+    return interaction_input
+
+
+def _gemini_usage(usage):
+    def token_count(*names):
+        for name in names:
+            value = getattr(usage, name, None) if usage else None
+            if value is not None:
+                try:
+                    return max(0, int(value))
+                except (TypeError, ValueError):
+                    return 0
+        return 0
+
+    input_tokens = token_count("total_input_tokens", "prompt_token_count")
+    output_tokens = token_count("total_output_tokens", "candidates_token_count")
+    return {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": token_count("total_tokens") or input_tokens + output_tokens,
+    }
+
+
+def _call_gemini(model, api_key, system_prompt, message, history, tools):
+    try:
+        from google import genai
+        from google.genai.errors import APIError
+    except ImportError as exc:
+        raise RuntimeError("The Google Gen AI SDK is not installed.") from exc
+
+    interaction_input = _gemini_interaction_input(
+        history or [{"role": "user", "content": message}]
+    )
+    if not interaction_input:
+        interaction_input = _gemini_interaction_input(
+            [{"role": "user", "content": message}]
+        )
+    tool_declarations = _gemini_function_declarations(tools)
+    interaction = None
+    for attempt in range(3):
+        client = None
+        try:
+            client = genai.Client(api_key=api_key)
+            interaction = client.interactions.create(
+                model=model,
+                input=interaction_input,
+                system_instruction=system_prompt,
+                tools=tool_declarations or None,
+                store=False,
+                generation_config={
+                    "temperature": 0.2,
+                    "max_output_tokens": 450,
+                },
+                timeout=12,
+            )
+            break
+        except APIError as exc:
+            status_code = getattr(exc, "code", None)
+            if (
+                status_code in AI_RETRYABLE_HTTP_STATUSES
+                and attempt < 2
+            ):
+                time.sleep(0.5 * (2 ** attempt))
+                continue
+            if status_code is not None:
+                raise RuntimeError(
+                    f"The Gemini API returned HTTP {status_code}."
+                ) from exc
+            raise RuntimeError("The Gemini API request failed.") from exc
+        except TimeoutError as exc:
+            if attempt < 2:
+                time.sleep(0.5 * (2 ** attempt))
+                continue
+            raise RuntimeError("The Gemini API request timed out.") from exc
+        finally:
+            if client is not None:
+                client.close()
+
+    if interaction is None:
+        raise RuntimeError("The Gemini API request did not return a response.")
+
+    steps = list(getattr(interaction, "steps", None) or [])
+    provider_steps = [
+        step.model_dump(mode="json", exclude_none=True)
+        for step in steps
+    ]
+    tool_calls = []
+    provider_tool_names = {}
+    for step in steps:
+        if getattr(step, "type", None) != "function_call":
+            continue
+        call_id = str(getattr(step, "id", "") or "")
+        function_name = str(getattr(step, "name", "") or "")
+        arguments = getattr(step, "arguments", None) or {}
+        if not call_id or not function_name or not isinstance(arguments, dict):
+            raise RuntimeError("The Gemini API returned an invalid function call.")
+        provider_tool_names[call_id] = function_name
+        tool_calls.append({
+            "id": call_id,
+            "type": "function",
+            "function": {
+                "name": function_name,
+                "arguments": json.dumps(arguments, ensure_ascii=False),
+            },
+        })
+
+    content = str(getattr(interaction, "output_text", "") or "").strip()
+    if not content and not tool_calls:
+        raise RuntimeError("The Gemini API returned an empty response.")
+    if tools is None:
+        return content
+
+    result = {
+        "content": content,
+        "tool_calls": tool_calls,
+        "_usage": _gemini_usage(getattr(interaction, "usage", None)),
+    }
+    if tool_calls:
+        result["_provider_steps"] = provider_steps
+        result["_provider_tool_names"] = provider_tool_names
+    return result
+
+
+def _call_openai_compatible(
+    model,
+    api_key,
+    base_url,
+    system_prompt,
+    message,
+    history,
+    tools,
+):
+    messages = [{"role": "system", "content": system_prompt}]
+    messages.extend(history or [{"role": "user", "content": message}])
+    payload_data = {
+        "model": model,
+        "messages": messages,
+        "temperature": 0.2,
+        "max_tokens": 450,
+    }
+    if tools is not None:
+        payload_data["tools"] = tools
+        payload_data["tool_choice"] = "auto"
+    request_object = urllib.request.Request(
+        base_url + "/chat/completions",
+        data=json.dumps(payload_data).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(request_object, timeout=12) as response:
+                data = json.loads(response.read().decode("utf-8"))
+            assistant_message = data["choices"][0]["message"]
+            if tools is not None:
+                if (
+                    not assistant_message.get("tool_calls")
+                    and not assistant_message.get("content")
+                ):
+                    raise RuntimeError("The AI provider returned an empty response.")
+                usage = data.get("usage") or {}
+                assistant_message["_usage"] = {
+                    "input_tokens": max(0, int(usage.get("prompt_tokens") or 0)),
+                    "output_tokens": max(
+                        0,
+                        int(usage.get("completion_tokens") or 0),
+                    ),
+                    "total_tokens": max(0, int(usage.get("total_tokens") or 0)),
+                }
+                return assistant_message
+            content = (assistant_message.get("content") or "").strip()
+            if not content:
+                raise RuntimeError("The AI provider returned an empty response.")
+            return content
+        except urllib.error.HTTPError as exc:
+            status_code = exc.code
+            exc.close()
+            if (
+                status_code in AI_RETRYABLE_HTTP_STATUSES
+                and attempt < 2
+            ):
+                time.sleep(0.5 * (2 ** attempt))
+                continue
+            raise RuntimeError(
+                f"The configured AI provider returned HTTP {status_code}."
+            ) from exc
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            json.JSONDecodeError,
+            KeyError,
+            IndexError,
+        ) as exc:
+            raise RuntimeError(
+                "The configured AI provider request failed."
+            ) from exc
+    raise RuntimeError("The configured AI provider request failed.")
+
+
 def call_configured_ai(settings, message, apartments, faqs, history=None, tools=None):
-    api_key = os.getenv("AI_API_KEY", "").strip()
+    provider = _normalized_ai_provider(settings.get("ai_provider"))
+    api_key = _ai_provider_api_key(provider)
     if not api_key:
-        raise RuntimeError("AI_API_KEY is not configured.")
-    provider = settings["ai_provider"].strip().lower()
-    if provider in {"openai", "openai api"}:
+        required_key = "GEMINI_API_KEY" if _is_gemini_provider(provider) else "AI_API_KEY"
+        raise RuntimeError(f"{required_key} is not configured.")
+    model = _configured_ai_model(settings, provider)
+    if _is_gemini_provider(provider):
+        base_url = None
+    elif provider in {"openai", "openai api"}:
         base_url = "https://api.openai.com/v1"
     elif provider in {"openai-compatible", "openai compatible"}:
         base_url = os.getenv("AI_BASE_URL", "").strip().rstrip("/")
@@ -2983,13 +3350,7 @@ def call_configured_ai(settings, message, apartments, faqs, history=None, tools=
             raise RuntimeError("AI_BASE_URL must be an HTTPS URL.")
     else:
         raise RuntimeError("The configured AI provider is not supported.")
-    model = (
-        settings.get("ai_model", "").strip()
-        or os.getenv("AI_MODEL", "").strip()
-        or "gpt-4o-mini"
-    )
-    if not model:
-        raise RuntimeError("AI_MODEL is not configured.")
+
     approved_apartments = [
         {
             "id": item["id"],
@@ -2998,6 +3359,7 @@ def call_configured_ai(settings, message, apartments, faqs, history=None, tools=
             "price_per_night": str(item["price_per_night"]),
             "capacity": item["capacity"],
             "amenities": item["amenities"] or "",
+            "photos": item.get("photos") or [],
         }
         for item in apartments
     ]
@@ -3005,10 +3367,13 @@ def call_configured_ai(settings, message, apartments, faqs, history=None, tools=
         "You are Lisa, the official virtual customer-care representative for Lisa Apartments "
         "in Tenwek, Bomet County, Kenya. You are an AI, not a human employee; be transparent "
         "about that if asked. Sound warm, welcoming, attentive, and natural, like a helpful "
-        "hospitality receptionist. Use simple English, concise replies, empathy, and occasional "
+        "hospitality receptionist. A natural greeting to 'Hi' is: 'Hey there! 😊 Welcome to "
+        "Lisa Apartments. How are you doing today?' Reply naturally to good morning, hello, "
+        "thanks, compliments, complaints, and farewells. Use simple English, concise replies, "
+        "empathy, and occasional "
         "appropriate emojis. Match the visitor's tone. Do not repeat a scripted greeting or "
         "promote apartments when the visitor is only greeting or chatting. Reply naturally to "
-        "greetings, thanks, compliments, complaints, and farewells. Be conversational first; "
+        "casual conversation. Be conversational first; "
         "never push a booking. Remember details from earlier messages and do not ask for them "
         "again unless clarification is needed.\n"
         "Help with accommodation, booking, and local-travel questions using broad reasoning, "
@@ -3027,9 +3392,15 @@ def call_configured_ai(settings, message, apartments, faqs, history=None, tools=
         "a Pending request only after the guest explicitly confirms. Never say a request was "
         "submitted until the server reports success, and never describe a Pending request as "
         "a confirmed stay. Management must confirm availability; do not take or claim payment. "
-        "If the visitor is upset or you cannot answer confidently, apologize where appropriate "
-        "and offer to connect them with the management team.\n"
-        f"Assistant name: {settings.get('ai_assistant_name', 'Lisa Assistant')}\n"
+        "If you cannot answer confidently, explain that honestly and offer to forward the "
+        "visitor's concern to management. Only call escalate_to_management after the visitor "
+        "explicitly asks for a person/management or agrees to forwarding; never send an email "
+        "for greetings or ordinary questions. If you ask for permission, ask exactly: "
+        "'Would you like me to forward this to management?' Do not claim it was forwarded "
+        "unless the server confirms the email was sent.\n"
+        "When guests ask about photos, share relevant photo URLs from the supplied listing "
+        "data; do not claim to have visually inspected a photo.\n"
+        f"Assistant name: {settings.get('ai_assistant_name', 'Lisa')}\n"
         f"Tone: {settings.get('ai_tone', 'Warm and professional')}\n"
         f"Business: {settings.get('ai_business_description', '')}\n"
         f"Accommodation information: {settings.get('ai_accommodation_info', '')}\n"
@@ -3038,51 +3409,24 @@ def call_configured_ai(settings, message, apartments, faqs, history=None, tools=
         f"Apartments: {json.dumps(approved_apartments, ensure_ascii=False)}\n"
         f"FAQs: {json.dumps(faqs, ensure_ascii=False)}"
     )
-    messages = [{"role": "system", "content": system_prompt}]
-    if history:
-        messages.extend(history)
-    else:
-        messages.append({"role": "user", "content": message})
-    payload_data = {
-        "model": model,
-        "messages": messages,
-        "temperature": 0.2,
-        "max_tokens": 450,
-    }
-    if tools is not None:
-        payload_data["tools"] = tools
-        payload_data["tool_choice"] = "auto"
-    payload = json.dumps(payload_data).encode("utf-8")
-    request_object = urllib.request.Request(
-        base_url + "/chat/completions",
-        data=payload,
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-        method="POST",
+    if _is_gemini_provider(provider):
+        return _call_gemini(
+            model,
+            api_key,
+            system_prompt,
+            message,
+            history,
+            tools,
+        )
+    return _call_openai_compatible(
+        model,
+        api_key,
+        base_url,
+        system_prompt,
+        message,
+        history,
+        tools,
     )
-    try:
-        with urllib.request.urlopen(request_object, timeout=12) as response:
-            data = json.loads(response.read().decode("utf-8"))
-        assistant_message = data["choices"][0]["message"]
-        if tools is not None:
-            if not assistant_message.get("tool_calls") and not assistant_message.get("content"):
-                raise RuntimeError("The AI provider returned an empty response.")
-            return assistant_message
-        content = (assistant_message.get("content") or "").strip()
-        if not content:
-            raise RuntimeError("The AI provider returned an empty response.")
-        return content
-    except urllib.error.HTTPError as exc:
-        status_code = exc.code
-        exc.close()
-        raise RuntimeError(
-            f"The configured AI provider returned HTTP {status_code}."
-        ) from exc
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError,
-            KeyError, IndexError) as exc:
-        raise RuntimeError("The configured AI provider request failed.") from exc
 
 
 def _ai_date_range(check_in, check_out):
@@ -3431,6 +3775,162 @@ def _submit_ai_booking_draft(connection, cursor, conversation_id, draft_json):
     }
 
 
+def _merge_ai_usage(previous_usage, current_usage):
+    try:
+        totals = json.loads(previous_usage or "{}")
+    except (TypeError, json.JSONDecodeError):
+        totals = {}
+    if not isinstance(totals, dict):
+        totals = {}
+
+    def usage_value(source, key):
+        try:
+            return max(0, int(source.get(key) or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    totals = {
+        "requests": usage_value(totals, "requests")
+        + max(1, usage_value(current_usage, "requests")),
+        "input_tokens": usage_value(totals, "input_tokens")
+        + usage_value(current_usage, "input_tokens"),
+        "output_tokens": usage_value(totals, "output_tokens")
+        + usage_value(current_usage, "output_tokens"),
+        "total_tokens": usage_value(totals, "total_tokens")
+        + usage_value(current_usage, "total_tokens"),
+    }
+    return totals
+
+
+def _ai_escalation_is_authorized(message, history):
+    normalized = re.sub(
+        r"\s+",
+        " ",
+        re.sub(r"[^\w\s]", "", str(message or "").lower()),
+    ).strip()
+    explicit_requests = (
+        r"\b(?:talk|speak|connect|put me through)\b.{0,40}\b"
+        r"(?:human|person|manager|management|staff|team)\b",
+        r"\b(?:contact|email|call|forward)\b.{0,40}\b"
+        r"(?:manager|management|staff|team)\b",
+        r"\b(?:please )?(?:escalate|forward this to management)\b",
+        r"\b(?:can|could|would) someone (?:call|contact) me\b",
+    )
+    if any(re.search(pattern, normalized) for pattern in explicit_requests):
+        return True
+
+    confirmations = {
+        "yes",
+        "yes please",
+        "please do",
+        "go ahead",
+        "yes forward it",
+        "yes please forward it",
+    }
+    if normalized not in confirmations:
+        return False
+    previous_assistant = next(
+        (
+            str(item.get("content") or "").lower()
+            for item in reversed((history or [])[:-1])
+            if item.get("role") == "assistant"
+        ),
+        "",
+    )
+    return "would you like me to forward this to management?" in previous_assistant
+
+
+def _send_ai_escalation(
+    connection,
+    cursor,
+    conversation_id,
+    conversation_uuid,
+    settings,
+    reason,
+    message,
+    history,
+    already_escalated=False,
+):
+    if not _ai_escalation_is_authorized(message, history):
+        return {
+            "ok": False,
+            "error": (
+                "The guest has not explicitly asked for management follow-up. "
+                "Offer to forward the concern and wait for permission."
+            ),
+        }
+    if already_escalated:
+        return {"ok": True, "message": "This conversation was already escalated."}
+
+    recipient = str(settings.get("ai_escalation_email") or "").strip()
+    if not valid_email(recipient):
+        return {
+            "ok": False,
+            "error": (
+                "Management escalation is not configured. Offer the guest the "
+                "contact form instead."
+            ),
+        }
+
+    transcript = "\n".join(
+        f"{'Guest' if item.get('role') == 'user' else 'Lisa'}: "
+        f"{str(item.get('content') or '').strip()}"
+        for item in (history or [])[-12:]
+        if item.get("role") in {"user", "assistant"}
+        and str(item.get("content") or "").strip()
+    )
+    safe_reason = str(reason or "The guest requested management follow-up.").strip()
+    subject = "Lisa Apartments: guest requested management follow-up"
+    text_body = (
+        "A guest explicitly requested management follow-up through Lisa AI.\n\n"
+        f"Reason: {safe_reason}\n"
+        f"Conversation reference: {conversation_uuid}\n\n"
+        f"Recent conversation:\n{transcript or message}"
+    )
+    html_body = branded_email(
+        "Guest requested management follow-up",
+        email_paragraph("A guest explicitly requested management follow-up through Lisa AI.")
+        + email_paragraph(f"Reason: {safe_reason}")
+        + email_paragraph(f"Conversation reference: {conversation_uuid}")
+        + email_paragraph(f"Recent conversation:\n{transcript or message}"),
+        email_logo_url(connection),
+    )
+    sent = deliver_logged_email(
+        load_email_settings(connection),
+        recipient,
+        subject,
+        html_body,
+        text_body,
+        "ai_escalation",
+        conversation_uuid,
+        f"ai-escalation:{conversation_uuid}",
+    )
+    if not sent:
+        return {
+            "ok": False,
+            "error": (
+                "The escalation email could not be sent immediately. Tell the "
+                "guest to use the contact form for urgent assistance."
+            ),
+        }
+
+    cursor.execute(
+        "UPDATE ai_conversations SET escalated=1, ai_error=NULL, "
+        "updated_at=CURRENT_TIMESTAMP WHERE id=%s",
+        (conversation_id,),
+    )
+    connection.commit()
+    record_system_log(
+        "AI assistant",
+        "ai_escalation_sent",
+        "A guest explicitly requested management follow-up.",
+        success=True,
+        related_ref=conversation_uuid,
+        connection=connection,
+    )
+    return {"ok": True, "message": "Management follow-up was sent successfully."}
+
+
 @app.route("/api/ai/chat", methods=["POST"])
 def ai_chat():
     now = time.time()
@@ -3457,11 +3957,13 @@ def ai_chat():
     conn = db()
     cur = conn.cursor(dictionary=True)
     conversation = None
+    conversation_id = None
     try:
         conversation_uuid = str(payload.get("conversation_id", "")).strip()
         if conversation_uuid:
             cur.execute(
-                "SELECT id, conversation_uuid, booking_draft FROM ai_conversations "
+                "SELECT id, conversation_uuid, booking_draft, escalated, "
+                "estimated_usage FROM ai_conversations "
                 "WHERE conversation_uuid=%s",
                 (conversation_uuid,),
             )
@@ -3478,10 +3980,14 @@ def ai_chat():
             conversation_id = cur.lastrowid
             conn.commit()
             draft_json = None
+            already_escalated = False
+            previous_usage = None
         else:
             conversation_id = conversation["id"]
             conversation_uuid = conversation["conversation_uuid"]
             draft_json = conversation.get("booking_draft")
+            already_escalated = bool(conversation.get("escalated"))
+            previous_usage = conversation.get("estimated_usage")
 
         cur.execute(
             "INSERT INTO ai_messages (conversation_id, role, message) VALUES (%s,'customer',%s)",
@@ -3489,10 +3995,41 @@ def ai_chat():
         )
 
         cur.execute(
-            "SELECT id, name, description, price_per_night, capacity, amenities "
+            "SELECT id, name, description, price_per_night, capacity, amenities, image_url "
             "FROM apartments WHERE is_active=1 ORDER BY name"
         )
         apartments = cur.fetchall()
+        cur.execute(
+            "SELECT apartment_id, image_path FROM apartment_images "
+            "ORDER BY apartment_id, sort_order, id"
+        )
+        photos_by_apartment = {}
+        for photo in cur.fetchall():
+            photos_by_apartment.setdefault(photo["apartment_id"], []).append(
+                photo["image_path"]
+            )
+        for apartment in apartments:
+            photo_urls = []
+            stored_images = []
+            if apartment.get("image_url"):
+                stored_images.append(apartment["image_url"])
+            stored_images.extend(
+                photos_by_apartment.get(apartment["id"], [])
+            )
+            for image_path in stored_images[:4]:
+                try:
+                    image_url = (
+                        image_path
+                        if str(image_path).startswith("https://")
+                        else uploaded_image_url(image_path, width=900)
+                    )
+                    photo_urls.append(public_site_url(image_url))
+                except (TypeError, ValueError):
+                    app.logger.warning(
+                        "Skipping invalid apartment photo for listing %s.",
+                        apartment["id"],
+                    )
+            apartment["photos"] = photo_urls
         cur.execute(
             "SELECT question, answer FROM faqs "
             "WHERE is_active=1 ORDER BY sort_order, id"
@@ -3590,6 +4127,12 @@ def ai_chat():
 
         reply = None
         ai_messages = list(history)
+        turn_usage = {
+            "requests": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+        }
         for _ in range(3):
             assistant_message = call_configured_ai(
                 settings,
@@ -3599,6 +4142,15 @@ def ai_chat():
                 history=ai_messages,
                 tools=AI_CHAT_TOOLS,
             )
+            turn_usage["requests"] += 1
+            for usage_key in ("input_tokens", "output_tokens", "total_tokens"):
+                try:
+                    turn_usage[usage_key] += max(
+                        0,
+                        int((assistant_message.get("_usage") or {}).get(usage_key) or 0),
+                    )
+                except (TypeError, ValueError):
+                    pass
             if not assistant_message:
                 break
             tool_calls = assistant_message.get("tool_calls") or []
@@ -3683,6 +4235,26 @@ def ai_chat():
                             "(conversation_id, role, message) VALUES (%s,'assistant',%s)",
                             (conversation_id, reply),
                         )
+                        usage_totals = _merge_ai_usage(previous_usage, turn_usage)
+                        cur.execute(
+                            "UPDATE ai_conversations SET estimated_usage=%s, "
+                            "ai_error=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=%s",
+                            (json.dumps(usage_totals), conversation_id),
+                        )
+                        record_system_log(
+                            "AI assistant",
+                            "assistant_response",
+                            (
+                                f"Provider={settings['ai_provider']}; model="
+                                f"{_configured_ai_model(settings)}; "
+                                f"requests={turn_usage['requests']}; "
+                                f"input_tokens={turn_usage['input_tokens']}; "
+                                f"output_tokens={turn_usage['output_tokens']}."
+                            ),
+                            success=True,
+                            related_ref=conversation_uuid,
+                            connection=conn,
+                        )
                         conn.commit()
                         return jsonify({
                             "ok": True,
@@ -3693,6 +4265,20 @@ def ai_chat():
                                 {"label": "Contact Our Team", "url": url_for("contact")},
                             ],
                         })
+                    elif tool_name == "escalate_to_management":
+                        tool_result = _send_ai_escalation(
+                            conn,
+                            cur,
+                            conversation_id,
+                            conversation_uuid,
+                            settings,
+                            arguments.get("reason"),
+                            message,
+                            history,
+                            already_escalated=already_escalated,
+                        )
+                        if tool_result.get("ok"):
+                            already_escalated = True
                     else:
                         tool_result = {
                             "ok": False,
@@ -3708,21 +4294,29 @@ def ai_chat():
 
         if not reply:
             raise RuntimeError("The AI assistant could not complete its tool workflow.")
+        usage_totals = _merge_ai_usage(previous_usage, turn_usage)
         cur.execute(
             "INSERT INTO ai_messages (conversation_id, role, message) VALUES (%s,'assistant',%s)",
             (conversation_id, reply),
         )
         cur.execute(
             "UPDATE ai_conversations SET updated_at=CURRENT_TIMESTAMP, "
-            "status='active' WHERE id=%s",
-            (conversation_id,),
+            "status='active', ai_error=NULL, estimated_usage=%s WHERE id=%s",
+            (json.dumps(usage_totals), conversation_id),
         )
         conn.commit()
         record_system_log(
             "AI assistant",
             "assistant_response",
-            f"Responded to a customer message using {settings['ai_provider']}.",
+            (
+                f"Provider={settings['ai_provider']}; model="
+                f"{_configured_ai_model(settings)}; requests={turn_usage['requests']}; "
+                f"input_tokens={turn_usage['input_tokens']}; "
+                f"output_tokens={turn_usage['output_tokens']}."
+            ),
             success=True,
+            related_ref=conversation_uuid,
+            connection=conn,
         )
         return jsonify({
             "ok": True,
@@ -3731,11 +4325,23 @@ def ai_chat():
             "actions": actions,
         })
     except Exception as exc:
+        safe_error = _redact_ai_error(exc)
         conn.rollback()
+        if conversation_id is not None:
+            cur.execute(
+                "UPDATE ai_conversations SET ai_error=%s, "
+                "updated_at=CURRENT_TIMESTAMP WHERE id=%s",
+                (safe_error[:2000], conversation_id),
+            )
+            conn.commit()
         record_system_log(
             "AI assistant", "assistant_error",
             "The AI assistant request failed.",
-            level="ERROR", success=False, error_details=str(exc),
+            level="ERROR",
+            success=False,
+            error_details=(
+                f"Provider={settings.get('ai_provider')}; {safe_error}"
+            ),
         )
         return jsonify({
             "ok": False,
@@ -4019,19 +4625,20 @@ def admin_system_health():
         conn.close()
 
     ai_settings = load_ai_settings()
-    ai_provider = ai_settings["ai_provider"].strip().lower()
-    ai_model_configured = bool(
-        ai_settings["ai_model"].strip() or os.getenv("AI_MODEL", "").strip()
-    )
+    ai_provider = _normalized_ai_provider(ai_settings["ai_provider"])
+    ai_model_configured = bool(_configured_ai_model(ai_settings, ai_provider))
     ai_endpoint_configured = (
-        ai_provider in {"openai", "openai api"}
+        _is_gemini_provider(ai_provider)
+        or ai_provider in {"openai", "openai api"}
         or (
             ai_provider in {"openai-compatible", "openai compatible"}
             and os.getenv("AI_BASE_URL", "").startswith("https://")
         )
     )
     ai_configured = bool(
-        os.getenv("AI_API_KEY") and ai_model_configured and ai_endpoint_configured
+        _ai_provider_key_configured(ai_provider)
+        and ai_model_configured
+        and ai_endpoint_configured
     )
     ai_status = (
         "warning" if ai_settings["ai_enabled"] == "1" and ai_configured
@@ -4182,6 +4789,25 @@ def admin_ai_conversations():
     finally:
         cur.close()
         conn.close()
+    for conversation in conversations:
+        try:
+            usage = json.loads(conversation.get("estimated_usage") or "{}")
+        except (TypeError, json.JSONDecodeError):
+            usage = {}
+        if isinstance(usage, dict) and usage:
+            def safe_usage_value(name):
+                try:
+                    return max(0, int(usage.get(name) or 0))
+                except (TypeError, ValueError):
+                    return 0
+
+            conversation["usage_summary"] = (
+                f"{safe_usage_value('requests')} requests · "
+                f"{safe_usage_value('input_tokens'):,} input / "
+                f"{safe_usage_value('output_tokens'):,} output tokens"
+            )
+        else:
+            conversation["usage_summary"] = "—"
     return render_template("admin_ai_conversations.html", conversations=conversations)
 
 
@@ -4210,16 +4836,66 @@ def admin_ai_settings():
         record_system_log("AI assistant", "settings_updated", "AI settings changed.")
         flash("AI settings saved.", "success")
         return redirect(url_for("admin_ai_settings"))
-    ai_settings = load_ai_settings()
-    ai_settings["ai_model"] = (
-        ai_settings["ai_model"].strip()
-        or os.getenv("AI_MODEL", "").strip()
-        or "gpt-4o-mini"
+    connection = db()
+    cursor = connection.cursor(dictionary=True)
+    try:
+        ai_settings = load_ai_settings(connection)
+        provider_log_pattern = (
+            f"%Provider={ai_settings.get('ai_provider')};%"
+        )
+        cursor.execute(
+            "SELECT event, created_at, description, error_details "
+            "FROM system_logs WHERE category='AI assistant' "
+            "AND event IN ('assistant_response','assistant_error') "
+            "AND (description LIKE %s OR error_details LIKE %s) "
+            "ORDER BY created_at DESC LIMIT 1",
+            (provider_log_pattern, provider_log_pattern),
+        )
+        latest_ai_request = cursor.fetchone()
+        cursor.execute(
+            "SELECT COUNT(*) AS total FROM system_logs "
+            "WHERE category='AI assistant' AND event='assistant_response' "
+            "AND created_at >= DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 30 DAY)"
+        )
+        ai_requests_30d = cursor.fetchone()["total"]
+    finally:
+        cursor.close()
+        connection.close()
+
+    ai_settings["ai_model"] = _configured_ai_model(ai_settings)
+    ai_key_environment_name = (
+        "GEMINI_API_KEY"
+        if _is_gemini_provider(ai_settings["ai_provider"])
+        else "AI_API_KEY"
     )
+    ai_key_configured = _ai_provider_key_configured(ai_settings["ai_provider"])
+    if not ai_key_configured:
+        ai_connection_status = f"{ai_key_environment_name} is not configured in Render."
+    elif latest_ai_request is None:
+        ai_connection_status = "API key configured; no provider request recorded yet."
+    elif latest_ai_request["event"] == "assistant_error":
+        ai_connection_status = (
+            "Last request failed: "
+            + str(
+                latest_ai_request.get("error_details")
+                or latest_ai_request.get("description")
+                or "Unknown provider error."
+            )
+        )
+    else:
+        ai_connection_status = (
+            "Last request succeeded at "
+            f"{latest_ai_request['created_at']}."
+        )
     return render_template(
         "admin_ai_settings.html",
         ai_settings=ai_settings,
-        ai_api_key_configured=bool(os.getenv("AI_API_KEY")),
+        ai_api_key_configured=ai_key_configured,
+        ai_key_environment_name=ai_key_environment_name,
+        ai_connection_status=ai_connection_status,
+        ai_requests_30d=ai_requests_30d,
+        ai_logs_url=url_for("admin_system_logs", category="AI assistant"),
+        ai_conversations_url=url_for("admin_ai_conversations"),
     )
 
 

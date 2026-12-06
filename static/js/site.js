@@ -206,8 +206,10 @@ document.addEventListener("DOMContentLoaded", () => {
   const close = assistant.querySelector(".ai-close");
   const form = assistant.querySelector(".ai-form");
   const input = assistant.querySelector("#ai-input");
+  const sendButton = form.querySelector('button[type="submit"]');
   const messages = assistant.querySelector(".ai-messages");
   const reset = assistant.querySelector(".ai-reset");
+  let sending = false;
   const conversationStorage = {
     get() {
       try {
@@ -233,10 +235,39 @@ document.addEventListener("DOMContentLoaded", () => {
   };
   let conversationId = conversationStorage.get();
 
+  const appendSafeLinks = (container, text) => {
+    const urlPattern = /https:\/\/[^\s<>]+/g;
+    let cursor = 0;
+    for (const match of text.matchAll(urlPattern)) {
+      const candidate = match[0].replace(/[),.!?]+$/, "");
+      let parsed;
+      try {
+        parsed = new URL(candidate);
+      } catch {
+        continue;
+      }
+      if (
+        parsed.protocol !== "https:" ||
+        (parsed.origin !== window.location.origin && parsed.hostname !== "res.cloudinary.com")
+      ) {
+        continue;
+      }
+      container.appendChild(document.createTextNode(text.slice(cursor, match.index)));
+      const link = document.createElement("a");
+      link.href = parsed.href;
+      link.textContent = candidate;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      container.appendChild(link);
+      cursor = match.index + candidate.length;
+    }
+    container.appendChild(document.createTextNode(text.slice(cursor)));
+  };
+
   const appendMessage = (role, text, actions) => {
     const item = document.createElement("div");
     item.className = `ai-message ai-message-${role}`;
-    item.textContent = text;
+    appendSafeLinks(item, text);
     messages.appendChild(item);
     if (actions && role === "assistant") {
       const actionRow = document.createElement("div");
@@ -252,9 +283,9 @@ document.addEventListener("DOMContentLoaded", () => {
     messages.scrollTop = messages.scrollHeight;
   };
 
-  const welcome = assistant.querySelector(".ai-header strong")?.textContent || "Lisa Assistant";
+  const welcome = assistant.dataset.aiWelcome || "Hey there! 😊 Welcome to Lisa Apartments. How are you doing today?";
   if (!messages.childElementCount) {
-    appendMessage("assistant", "Hello! I’m here to help you find the right apartment and prepare a stay request.");
+    appendMessage("assistant", welcome);
   }
 
   launch.addEventListener("click", () => {
@@ -271,7 +302,7 @@ document.addEventListener("DOMContentLoaded", () => {
     conversationId = "";
     conversationStorage.clear();
     messages.replaceChildren();
-    appendMessage("assistant", "Conversation reset. How can I help with your stay?");
+    appendMessage("assistant", welcome);
   });
   assistant.querySelectorAll("[data-ai-message]").forEach((chip) => {
     chip.addEventListener("click", () => {
@@ -283,7 +314,9 @@ document.addEventListener("DOMContentLoaded", () => {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const message = input.value.trim();
-    if (!message) return;
+    if (!message || sending) return;
+    sending = true;
+    sendButton.disabled = true;
     input.value = "";
     appendMessage("customer", message);
     const typing = document.createElement("div");
@@ -307,6 +340,9 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch (error) {
       typing.remove();
       appendMessage("assistant", error.message + " You can also use the contact form.");
+    } finally {
+      sending = false;
+      sendButton.disabled = false;
     }
   });
 });

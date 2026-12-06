@@ -40,7 +40,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .ai-header small { color:#d8cbb8; font-size:11px; }
 .ai-close { border:0; background:transparent; color:var(--white); font-size:24px; cursor:pointer; }
 .ai-messages { flex:1; overflow-y:auto; padding:16px; background:#fbf7ee; }
-.ai-message { max-width:85%; margin:7px 0; padding:9px 12px; border-radius:13px; line-height:1.45; white-space:pre-wrap; }
+.ai-message { max-width:85%; margin:7px 0; padding:9px 12px; border-radius:13px; line-height:1.45; white-space:pre-wrap; overflow-wrap:anywhere; }
 .ai-message-assistant { background:var(--white); border:1px solid var(--line); }
 .ai-message-customer { margin-left:auto; background:var(--ink); color:var(--white); }
 .ai-actions { display:flex; flex-wrap:wrap; gap:6px; margin:5px 0 10px; }

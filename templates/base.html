@@ -106,7 +106,7 @@
     </a>
   {% endif %}
   {% if settings.ai_enabled == '1' %}
-  <aside class="ai-assistant" aria-label="AI customer assistant">
+  <aside class="ai-assistant" data-ai-welcome="{{ settings.ai_welcome_message or 'Hey there! 😊 Welcome to Lisa Apartments. How are you doing today?' }}" aria-label="AI customer assistant">
     <button class="ai-launch" type="button" aria-expanded="false" aria-controls="ai-panel">
       <span aria-hidden="true">✦</span><span>{{ settings.ai_assistant_name or 'Lisa Assistant' }}</span>
     </button>
@@ -118,7 +118,7 @@
         <button type="button" data-ai-message="How do I request a booking?">Request a booking</button>
         <button type="button" data-ai-message="How can I contact the team?">Contact our team</button>
       </div>
-      <p class="ai-privacy-note">Booking details you share go to our AI provider and the Lisa Apartments team. Requests stay pending until confirmed; no payment is taken here.</p>
+      <p class="ai-privacy-note">Messages and booking details you share go to the AI provider and Lisa Apartments.{% if settings.ai_provider|lower in ['gemini', 'google gemini', 'google genai'] %} Gemini Free-tier content may be used by Google to improve its products; please avoid sharing sensitive information.{% endif %} Requests stay pending until management confirms; no payment is taken here.</p>
       <form class="ai-form"><label class="sr-only" for="ai-input">Message the assistant</label><input id="ai-input" name="message" maxlength="600" autocomplete="off" placeholder="Ask about a stay..." required><button type="submit" aria-label="Send message">Send</button></form>
       <button type="button" class="ai-reset">Reset conversation</button>
     </section>

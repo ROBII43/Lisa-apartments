@@ -101,6 +101,55 @@ class AiBookingTests(unittest.TestCase):
             website._ai_confirmation_intent("Yes, but change the dates first")
         )
 
+    def test_management_escalation_requires_consent_and_is_not_resent(self):
+        self.assertFalse(website._ai_escalation_is_authorized("Hi", []))
+        self.assertTrue(
+            website._ai_escalation_is_authorized(
+                "Could I speak to a manager?",
+                [],
+            )
+        )
+        confirmation_history = [
+            {
+                "role": "assistant",
+                "content": "Would you like me to forward this to management?",
+            },
+            {"role": "user", "content": "Yes, please"},
+        ]
+        self.assertTrue(
+            website._ai_escalation_is_authorized(
+                "Yes, please",
+                confirmation_history,
+            )
+        )
+
+        with patch.object(website, "deliver_logged_email") as deliver:
+            denied = website._send_ai_escalation(
+                None,
+                None,
+                55,
+                "conversation-uuid",
+                {"ai_escalation_email": "manager@example.com"},
+                "Question",
+                "Hi",
+                [],
+            )
+            duplicate = website._send_ai_escalation(
+                None,
+                None,
+                55,
+                "conversation-uuid",
+                {"ai_escalation_email": "manager@example.com"},
+                "Question",
+                "Yes, please",
+                confirmation_history,
+                already_escalated=True,
+            )
+
+        self.assertFalse(denied["ok"])
+        self.assertTrue(duplicate["ok"])
+        deliver.assert_not_called()
+
     def test_confirmed_chat_request_is_saved_as_pending_once(self):
         class SubmitCursor(AvailabilityCursor):
             def __init__(self, claim_rowcount=1):
@@ -218,7 +267,11 @@ class AiBookingTests(unittest.TestCase):
         self.assertEqual(sent["messages"][-1]["content"], "Can I book?")
         self.assertEqual(
             {tool["function"]["name"] for tool in sent["tools"]},
-            {"check_availability", "prepare_booking_request"},
+            {
+                "check_availability",
+                "prepare_booking_request",
+                "escalate_to_management",
+            },
         )
         self.assertEqual(sent["model"], "gpt-4o-mini")
 
@@ -230,6 +283,7 @@ class AiBookingTests(unittest.TestCase):
                 self.booking_draft = None
                 self.messages = []
                 self.booking_status = None
+                self.commits = 0
                 self.apartment = {
                     "id": 7,
                     "name": "Room 7",
@@ -316,7 +370,7 @@ class AiBookingTests(unittest.TestCase):
                 return Cursor(self.repository)
 
             def commit(self):
-                pass
+                self.repository.commits += 1
 
             def rollback(self):
                 pass
@@ -358,6 +412,7 @@ class AiBookingTests(unittest.TestCase):
             self.assertEqual(staged.status_code, 200)
             self.assertIsNotNone(repository.booking_draft)
             self.assertIsNone(repository.booking_status)
+            self.assertEqual(repository.commits, 2)
 
             submitted = client.post(
                 "/api/ai/chat",
