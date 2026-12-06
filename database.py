@@ -2,6 +2,7 @@
 import os
 import re
 from pathlib import Path
+from threading import Lock
 
 import mysql.connector
 from dotenv import load_dotenv
@@ -9,6 +10,49 @@ from dotenv import load_dotenv
 load_dotenv()
 
 _schema_ready = False
+_schema_lock = Lock()
+
+
+def _column_exists(cursor, table, column):
+    cursor.execute(
+        f"SHOW COLUMNS FROM `{table}` LIKE %s",
+        (column,),
+    )
+    return cursor.fetchone() is not None
+
+
+def _add_column_if_missing(cursor, table, column, definition):
+    if _column_exists(cursor, table, column):
+        return
+    try:
+        cursor.execute(
+            f"ALTER TABLE `{table}` ADD COLUMN `{column}` {definition}"
+        )
+    except mysql.connector.Error as exc:
+        if exc.errno != 1060 or not _column_exists(cursor, table, column):
+            raise
+
+
+def _create_unique_index_if_missing(cursor, table, index_name, column):
+    cursor.execute(
+        f"SHOW INDEX FROM `{table}` "
+        "WHERE Column_name=%s AND Non_unique=0",
+        (column,),
+    )
+    if cursor.fetchone() is not None:
+        return
+    try:
+        cursor.execute(
+            f"CREATE UNIQUE INDEX `{index_name}` ON `{table}` (`{column}`)"
+        )
+    except mysql.connector.Error as exc:
+        cursor.execute(
+            f"SHOW INDEX FROM `{table}` "
+            "WHERE Column_name=%s AND Non_unique=0",
+            (column,),
+        )
+        if exc.errno != 1061 or cursor.fetchone() is None:
+            raise
 
 
 def _database_name():
@@ -57,6 +101,11 @@ def get_connection():
 
 
 def ensure_schema():
+    with _schema_lock:
+        _ensure_schema_locked()
+
+
+def _ensure_schema_locked():
     global _schema_ready
 
     if _schema_ready:
@@ -99,68 +148,69 @@ def ensure_schema():
             cursor.execute(statement)
 
         for column in ("check_in_time", "check_out_time"):
-            cursor.execute(
-                f"SHOW COLUMNS FROM bookings LIKE '{column}'"
+            _add_column_if_missing(
+                cursor,
+                "bookings",
+                column,
+                "TIME NULL",
             )
 
-            if cursor.fetchone() is None:
-                cursor.execute(
-                    f"ALTER TABLE bookings ADD COLUMN {column} TIME NULL"
-                )
+        _add_column_if_missing(
+            cursor,
+            "apartments",
+            "capacity",
+            "INT NOT NULL DEFAULT 1",
+        )
 
-        cursor.execute("SHOW COLUMNS FROM apartments LIKE 'capacity'")
-        if cursor.fetchone() is None:
+        _add_column_if_missing(
+            cursor,
+            "bookings",
+            "booking_reference",
+            "VARCHAR(20) NULL",
+        )
+        cursor.execute(
+            "SELECT id FROM bookings "
+            "WHERE booking_reference IS NULL OR booking_reference=''"
+        )
+        missing = cursor.fetchall()
+        for (booking_id,) in missing:
             cursor.execute(
-                "ALTER TABLE apartments ADD COLUMN capacity INT NOT NULL DEFAULT 1"
+                "UPDATE bookings "
+                "SET booking_reference=%s "
+                "WHERE id=%s",
+                (f"LISA-{booking_id:06d}", booking_id),
             )
-
         cursor.execute("SHOW COLUMNS FROM bookings LIKE 'booking_reference'")
-        if cursor.fetchone() is None:
-            cursor.execute(
-                "ALTER TABLE bookings ADD COLUMN booking_reference VARCHAR(20) NULL"
-            )
-            cursor.execute(
-                "SELECT id FROM bookings "
-                "WHERE booking_reference IS NULL OR booking_reference=''"
-            )
-            missing = cursor.fetchall()
-            for (booking_id,) in missing:
-                cursor.execute(
-                    "UPDATE bookings "
-                    "SET booking_reference=%s "
-                    "WHERE id=%s",
-                    (f"LISA-{booking_id:06d}", booking_id),
-                )
+        booking_reference = cursor.fetchone()
+        if booking_reference and booking_reference[2] == "YES":
             cursor.execute(
                 "ALTER TABLE bookings "
                 "MODIFY COLUMN booking_reference VARCHAR(20) NOT NULL"
             )
-            cursor.execute(
-                "SHOW INDEX FROM bookings WHERE Key_name='idx_bookings_reference'"
-            )
-            if cursor.fetchone() is None:
-                cursor.execute(
-                    "CREATE UNIQUE INDEX idx_bookings_reference "
-                    "ON bookings (booking_reference)"
-                )
+        _create_unique_index_if_missing(
+            cursor,
+            "bookings",
+            "idx_bookings_reference",
+            "booking_reference",
+        )
 
         for table, column in (
             ("site_images", "public_id"),
             ("apartment_images", "public_id"),
         ):
-            cursor.execute(
-                f"SHOW COLUMNS FROM `{table}` LIKE '{column}'"
+            _add_column_if_missing(
+                cursor,
+                table,
+                column,
+                "VARCHAR(255) NULL",
             )
-            if cursor.fetchone() is None:
-                cursor.execute(
-                    f"ALTER TABLE `{table}` ADD COLUMN `{column}` VARCHAR(255) NULL"
-                )
 
-        cursor.execute("SHOW COLUMNS FROM bookings LIKE 'booking_value'")
-        if cursor.fetchone() is None:
-            cursor.execute(
-                "ALTER TABLE bookings ADD COLUMN booking_value DECIMAL(10,2) NULL"
-            )
+        _add_column_if_missing(
+            cursor,
+            "bookings",
+            "booking_value",
+            "DECIMAL(10,2) NULL",
+        )
 
         cursor.execute("SHOW COLUMNS FROM bookings LIKE 'status'")
         booking_status = cursor.fetchone()
@@ -179,20 +229,19 @@ def ensure_schema():
              "NOT NULL DEFAULT 'New'"),
         )
         for column, definition in enquiry_columns:
-            cursor.execute(
-                f"SHOW COLUMNS FROM enquiries LIKE '{column}'"
+            _add_column_if_missing(
+                cursor,
+                "enquiries",
+                column,
+                definition,
             )
-            if cursor.fetchone() is None:
-                cursor.execute(
-                    f"ALTER TABLE enquiries ADD COLUMN `{column}` {definition}"
-                )
 
-        cursor.execute("SHOW COLUMNS FROM admins LIKE 'role'")
-        if cursor.fetchone() is None:
-            cursor.execute(
-                "ALTER TABLE admins "
-                "ADD COLUMN role VARCHAR(30) NOT NULL DEFAULT 'super_admin'"
-            )
+        _add_column_if_missing(
+            cursor,
+            "admins",
+            "role",
+            "VARCHAR(30) NOT NULL DEFAULT 'super_admin'",
+        )
 
         cursor.execute(
             "INSERT IGNORE INTO site_settings "

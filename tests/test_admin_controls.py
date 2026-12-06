@@ -3,12 +3,45 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 
+import mysql.connector
 from openpyxl import load_workbook
 
 import app as website
+import database
 
 
 class AdminControlTests(unittest.TestCase):
+    def test_column_migration_tolerates_another_worker_adding_it_first(self):
+        class ConcurrentMigrationCursor:
+            def __init__(self):
+                self.column_exists = False
+                self.checked = False
+
+            def execute(self, query, _params=()):
+                if query.startswith("SHOW COLUMNS"):
+                    self.checked = True
+                elif query.startswith("ALTER TABLE"):
+                    self.column_exists = True
+                    raise mysql.connector.Error(
+                        msg="Duplicate column name 'booking_value'",
+                        errno=1060,
+                    )
+
+            def fetchone(self):
+                if self.checked:
+                    self.checked = False
+                    return ("booking_value",) if self.column_exists else None
+                return None
+
+        cursor = ConcurrentMigrationCursor()
+        database._add_column_if_missing(
+            cursor,
+            "bookings",
+            "booking_value",
+            "DECIMAL(10,2) NULL",
+        )
+        self.assertTrue(cursor.column_exists)
+
     def test_role_permissions_are_restricted_by_role(self):
         self.assertTrue(website.role_can_access("super_admin", "admin_ai_settings"))
         self.assertTrue(website.role_can_access("booking_manager", "booking_status"))
