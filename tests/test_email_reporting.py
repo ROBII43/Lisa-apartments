@@ -52,12 +52,13 @@ class EmailServiceTests(unittest.TestCase):
     def test_resend_api_delivery_includes_content_and_attachments(self, urlopen):
         response = MagicMock()
         response.status = 200
+        response.read.return_value = b'{"id":"test-resend-id"}'
         response.__enter__.return_value = response
         urlopen.return_value = response
         attachment = b"report contents"
 
-        email_service.send_email(
-            {"sender_name": "Lisa Apartments"},
+        result = email_service.send_email(
+            {"provider": "resend", "sender_name": "Lisa Apartments"},
             "guest@example.net",
             "Test subject",
             "<p>Message</p>",
@@ -88,6 +89,85 @@ class EmailServiceTests(unittest.TestCase):
                 }
             ],
         )
+        self.assertEqual(result.provider, "resend")
+        self.assertEqual(result.provider_message_id, "test-resend-id")
+
+    @patch.dict(
+        os.environ,
+        {
+            "RESEND_API_KEY": "test-resend-key",
+            "RESEND_FROM_EMAIL": "onboarding@resend.dev",
+        },
+    )
+    @patch("email_service.urlopen")
+    def test_resend_invalid_response_is_a_delivery_error(self, urlopen):
+        response = MagicMock()
+        response.status = 200
+        response.read.return_value = b"[]"
+        response.__enter__.return_value = response
+        urlopen.return_value = response
+
+        with self.assertRaisesRegex(
+            email_service.EmailDeliveryError,
+            "Resend returned an invalid response",
+        ):
+            email_service.send_email(
+                {"provider": "resend"},
+                "guest@example.net",
+                "Test subject",
+                "<p>Message</p>",
+                "Message",
+            )
+
+    @patch("email_service.urlopen")
+    def test_encrypted_dashboard_resend_key_overrides_environment_key(self, urlopen):
+        encryption_key = email_service.Fernet.generate_key().decode("ascii")
+        response = MagicMock()
+        response.status = 200
+        response.read.return_value = b'{"id":"dashboard-email-id"}'
+        response.__enter__.return_value = response
+        urlopen.return_value = response
+
+        with patch.dict(
+            os.environ,
+            {
+                "EMAIL_CREDENTIAL_ENCRYPTION_KEY": encryption_key,
+                "RESEND_API_KEY": "environment-key",
+                "RESEND_FROM_EMAIL": "environment@example.com",
+                "SMTP_PASSWORD": "",
+                "EMAIL_TIMEOUT": "20",
+            },
+        ):
+            encrypted_key = email_service.encrypt_resend_api_key(
+                "dashboard-resend-key"
+            )
+            self.assertNotEqual(encrypted_key, "dashboard-resend-key")
+            self.assertEqual(
+                email_service.decrypt_resend_api_key(encrypted_key),
+                "dashboard-resend-key",
+            )
+            email_service.send_email(
+                {
+                    "provider": "resend",
+                    "_resend_api_key_encrypted": encrypted_key,
+                    "sender_email": "onboarding@resend.dev",
+                    "sender_name": "Lisa Apartments",
+                },
+                "guest@example.net",
+                "Test subject",
+                "<p>Message</p>",
+                "Message",
+            )
+
+        request = urlopen.call_args.args[0]
+        self.assertEqual(
+            request.get_header("Authorization"),
+            "Bearer dashboard-resend-key",
+        )
+        self.assertEqual(
+            json.loads(request.data)["from"],
+            "Lisa Apartments <onboarding@resend.dev>",
+        )
 
     @patch.dict(
         os.environ,
@@ -101,12 +181,15 @@ class EmailServiceTests(unittest.TestCase):
         smtp = Mock()
         smtp.__enter__ = Mock(return_value=smtp)
         smtp.__exit__ = Mock(return_value=False)
+        smtp.send_message.return_value = {}
         smtp_factory.return_value = smtp
 
-        email_service.send_email(
+        result = email_service.send_email(
             {
+                "provider": "smtp",
                 "smtp_host": "smtp.example.com",
                 "smtp_port": "587",
+                "smtp_encryption": "starttls",
                 "smtp_username": "sender@example.com",
                 "sender_email": "sender@example.com",
                 "sender_name": "Lisa Apartments",
@@ -125,14 +208,83 @@ class EmailServiceTests(unittest.TestCase):
         smtp.starttls.assert_called_once_with(context=ssl_context.return_value)
         smtp.login.assert_called_once_with("sender@example.com", "test-password")
         smtp.send_message.assert_called_once()
+        self.assertEqual(result.provider, "smtp")
+
+    @patch.dict(os.environ, {"RESEND_API_KEY": "", "SMTP_PASSWORD": ""})
+    @patch("email_service.ssl.create_default_context")
+    @patch("email_service.smtplib.SMTP_SSL")
+    def test_ssl_delivery_decrypts_dashboard_smtp_password(
+        self, smtp_factory, ssl_context
+    ):
+        encryption_key = email_service.Fernet.generate_key().decode("ascii")
+        smtp = Mock()
+        smtp.__enter__ = Mock(return_value=smtp)
+        smtp.__exit__ = Mock(return_value=False)
+        smtp.send_message.return_value = {}
+        smtp_factory.return_value = smtp
+
+        with patch.dict(
+            os.environ,
+            {"EMAIL_ENCRYPTION_KEY": encryption_key},
+        ):
+            encrypted_password = email_service.encrypt_email_credential(
+                "dashboard-smtp-password"
+            )
+            result = email_service.send_email(
+                {
+                    "provider": "smtp",
+                    "smtp_host": "smtp.example.com",
+                    "smtp_port": "465",
+                    "smtp_encryption": "ssl",
+                    "smtp_username": "sender@example.com",
+                    "_smtp_password_encrypted": encrypted_password,
+                    "sender_email": "sender@example.com",
+                },
+                "guest@example.net",
+                "Test subject",
+                "<p>Message</p>",
+                "Message",
+            )
+
+        smtp_factory.assert_called_once_with(
+            "smtp.example.com",
+            465,
+            context=ssl_context.return_value,
+            timeout=20,
+        )
+        smtp.login.assert_called_once_with(
+            "sender@example.com",
+            "dashboard-smtp-password",
+        )
+        self.assertEqual(result.provider, "smtp")
+
+    def test_selected_provider_does_not_fall_back_to_other_provider(self):
+        with patch.dict(
+            os.environ,
+            {"RESEND_API_KEY": "configured-api-key", "SMTP_PASSWORD": ""},
+        ), patch("email_service.urlopen") as urlopen:
+            with self.assertRaisesRegex(RuntimeError, "SMTP host"):
+                email_service.send_email(
+                    {
+                        "provider": "smtp",
+                        "smtp_encryption": "starttls",
+                    },
+                    "guest@example.net",
+                    "Test subject",
+                    "<p>Message</p>",
+                    "Message",
+                )
+        urlopen.assert_not_called()
 
     @patch.dict(os.environ, {"RESEND_API_KEY": "", "SMTP_PASSWORD": ""})
     def test_smtp_authentication_requires_environment_password(self):
-        with self.assertRaisesRegex(RuntimeError, "SMTP_PASSWORD"):
+        with self.assertRaisesRegex(RuntimeError, "SMTP password is missing"):
             email_service.send_email(
                 {
+                    "provider": "smtp",
                     "smtp_host": "smtp.example.com",
                     "smtp_port": "587",
+                    "smtp_encryption": "starttls",
                     "smtp_username": "sender@example.com",
                     "sender_email": "sender@example.com",
                 },

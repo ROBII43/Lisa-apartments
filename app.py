@@ -47,6 +47,8 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from database import ensure_schema, get_connection
 from email_service import (
     EmailDeliveryError,
+    encrypt_email_credential,
+    encrypt_resend_api_key,
     parse_recipients,
     send_email,
     valid_email,
@@ -71,14 +73,19 @@ app.config["EMAIL_ACTION_TTL_HOURS"] = 48
 app.config["EMAIL_MAX_ATTEMPTS"] = 5
 
 DEFAULT_EMAIL_SETTINGS = {
+    "provider": os.getenv("EMAIL_PROVIDER", "smtp").strip().lower(),
+    "email_enabled": "1",
     "primary_recipient": "",
     "additional_recipients": "",
     "smtp_host": os.getenv("SMTP_HOST", ""),
     "smtp_port": os.getenv("SMTP_PORT", "587"),
+    "smtp_encryption": os.getenv("SMTP_ENCRYPTION", "starttls").strip().lower(),
     "smtp_username": os.getenv("SMTP_USERNAME", ""),
     "sender_email": os.getenv(
-        "RESEND_FROM_EMAIL",
-        os.getenv("SMTP_SENDER_EMAIL", ""),
+        "RESEND_FROM_EMAIL"
+        if os.getenv("EMAIL_PROVIDER", "smtp").strip().lower() == "resend"
+        else "SMTP_SENDER_EMAIL",
+        "",
     ),
     "sender_name": os.getenv("SMTP_SENDER_NAME", "Lisa Apartments"),
     "notify_bookings": "1",
@@ -88,6 +95,8 @@ DEFAULT_EMAIL_SETTINGS = {
 }
 
 EMAIL_SETTING_KEYS = tuple(DEFAULT_EMAIL_SETTINGS)
+RESEND_API_KEY_SETTING = "email_resend_api_key_encrypted"
+SMTP_PASSWORD_SETTING = "email_smtp_password_encrypted"
 REPORT_TIMEZONE = ZoneInfo("Africa/Nairobi")
 ADMIN_ROLES = {
     "super_admin": "Super administrator",
@@ -438,19 +447,39 @@ def load_email_settings(connection=None):
     connection = connection or db()
     cursor = connection.cursor()
     try:
-        keys = tuple(f"email_{key}" for key in EMAIL_SETTING_KEYS)
+        keys = tuple(f"email_{key}" for key in EMAIL_SETTING_KEYS) + (
+            RESEND_API_KEY_SETTING,
+            SMTP_PASSWORD_SETTING,
+        )
         placeholders = ",".join(["%s"] * len(keys))
         cursor.execute(
             f"SELECT setting_key, setting_value FROM site_settings "
             f"WHERE setting_key IN ({placeholders})",
             keys,
         )
+        stored_values = dict(cursor.fetchall())
         values = DEFAULT_EMAIL_SETTINGS.copy()
         values.update(
             {
                 key.removeprefix("email_"): value
-                for key, value in cursor.fetchall()
+                for key, value in stored_values.items()
+                if key != RESEND_API_KEY_SETTING
             }
+        )
+        if not values.get("sender_email"):
+            sender_environment_key = (
+                "RESEND_FROM_EMAIL"
+                if values.get("provider") == "resend"
+                else "SMTP_SENDER_EMAIL"
+            )
+            values["sender_email"] = os.getenv(sender_environment_key, "")
+        values["_resend_api_key_encrypted"] = stored_values.get(
+            RESEND_API_KEY_SETTING,
+            "",
+        )
+        values["_smtp_password_encrypted"] = stored_values.get(
+            SMTP_PASSWORD_SETTING,
+            "",
         )
         return values
     finally:
@@ -520,14 +549,16 @@ def deliver_logged_email(
     stored_html_body=None,
     stored_text_body=None,
 ):
+    provider = str(settings.get("provider") or "smtp").strip().lower()
     connection = db()
     cursor = connection.cursor(dictionary=True)
     try:
         cursor.execute(
             """INSERT IGNORE INTO email_logs
             (dedupe_key, recipient, category, related_ref, subject,
-             html_body, text_body, status, attempts, next_attempt_at)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,'Pending Retry',0,%s)""",
+             html_body, text_body, provider, status, attempts,
+             next_attempt_at)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'Pending Retry',0,%s)""",
             (
                 dedupe_key,
                 recipient,
@@ -536,6 +567,7 @@ def deliver_logged_email(
                 subject[:255],
                 stored_html_body if stored_html_body is not None else html_body,
                 stored_text_body if stored_text_body is not None else text_body,
+                provider,
                 utc_now_naive(),
             ),
         )
@@ -551,6 +583,16 @@ def deliver_logged_email(
         if log_entry["status"] == "Failed" and not force:
             connection.commit()
             return False
+        if settings.get("email_enabled", "1") != "1" and category != "test_email":
+            cursor.execute(
+                """UPDATE email_logs SET provider=%s, status='Failed',
+                next_attempt_at=NULL,
+                last_error='Email notifications are disabled in Admin Email Settings.'
+                WHERE id=%s""",
+                (provider, log_entry["id"]),
+            )
+            connection.commit()
+            return False
         now = utc_now_naive()
         if (
             log_entry["status"] == "Pending Retry"
@@ -560,15 +602,21 @@ def deliver_logged_email(
             connection.commit()
             return False
         attempt = log_entry["attempts"] + 1
+        timeout_value = (
+            os.getenv("EMAIL_TIMEOUT", os.getenv("SMTP_TIMEOUT", "20"))
+            if provider == "resend"
+            else os.getenv("SMTP_TIMEOUT", "20")
+        )
         try:
-            smtp_timeout = max(1, int(os.getenv("SMTP_TIMEOUT", "20")))
+            delivery_timeout = max(1, int(timeout_value))
         except ValueError:
-            smtp_timeout = 20
-        claim_until = now + timedelta(seconds=max(60, smtp_timeout + 30))
+            delivery_timeout = 20
+        claim_until = now + timedelta(seconds=max(60, delivery_timeout + 30))
         cursor.execute(
-            """UPDATE email_logs SET status='Pending Retry', attempts=%s,
-            next_attempt_at=%s WHERE id=%s""",
-            (attempt, claim_until, log_entry["id"]),
+            """UPDATE email_logs SET provider=%s, provider_message_id=NULL,
+            status='Pending Retry', attempts=%s, next_attempt_at=%s
+            WHERE id=%s""",
+            (provider, attempt, claim_until, log_entry["id"]),
         )
         connection.commit()
         email_log_id = log_entry["id"]
@@ -577,7 +625,7 @@ def deliver_logged_email(
         connection.close()
 
     try:
-        send_email(
+        delivery_result = send_email(
             settings,
             recipient,
             subject,
@@ -601,9 +649,15 @@ def deliver_logged_email(
         cursor = connection.cursor()
         try:
             cursor.execute(
-                """UPDATE email_logs SET status=%s, next_attempt_at=%s,
-                last_error=%s WHERE id=%s""",
-                (next_status, next_attempt, str(exc)[:2000], email_log_id),
+                """UPDATE email_logs SET provider=%s, status=%s,
+                next_attempt_at=%s, last_error=%s WHERE id=%s""",
+                (
+                    provider,
+                    next_status,
+                    next_attempt,
+                    str(exc)[:2000],
+                    email_log_id,
+                ),
             )
             connection.commit()
         finally:
@@ -620,9 +674,15 @@ def deliver_logged_email(
     cursor = connection.cursor()
     try:
         cursor.execute(
-            """UPDATE email_logs SET status='Sent', sent_at=%s,
-            next_attempt_at=NULL, last_error=NULL WHERE id=%s""",
-            (utc_now_naive(), email_log_id),
+            """UPDATE email_logs SET provider=%s, provider_message_id=%s,
+            status='Sent', sent_at=%s, next_attempt_at=NULL,
+            last_error=NULL WHERE id=%s""",
+            (
+                delivery_result.provider,
+                delivery_result.provider_message_id,
+                utc_now_naive(),
+                email_log_id,
+            ),
         )
         connection.commit()
     finally:
@@ -3139,6 +3199,7 @@ def admin_system_health():
             "ORDER BY created_at DESC LIMIT 10"
         )
         security_events = cur.fetchall()
+        email_settings = load_email_settings(conn)
     finally:
         cur.close()
         conn.close()
@@ -3162,18 +3223,41 @@ def admin_system_health():
         "warning" if ai_settings["ai_enabled"] == "1" and ai_configured
         else "not configured"
     )
-    resend_configured = bool(os.getenv("RESEND_API_KEY"))
-    smtp_configured = bool(os.getenv("SMTP_PASSWORD"))
+    if email_settings.get("provider") == "resend":
+        email_configured = bool(
+            email_settings.get("_resend_api_key_encrypted")
+            or os.getenv("RESEND_API_KEY")
+        ) and valid_email(email_settings.get("sender_email"))
+        email_provider_name = "Resend API"
+    else:
+        has_smtp_password = bool(
+            email_settings.get("_smtp_password_encrypted")
+            or os.getenv("SMTP_PASSWORD")
+        )
+        email_configured = bool(
+            email_settings.get("smtp_host")
+            and valid_email(email_settings.get("sender_email"))
+            and (
+                not email_settings.get("smtp_username")
+                or has_smtp_password
+            )
+        )
+        email_provider_name = "SMTP"
+    email_enabled = email_settings.get("email_enabled") == "1"
     email_status = (
-        "healthy" if resend_configured or smtp_configured else "not configured"
+        "healthy"
+        if email_enabled and email_configured
+        else "not configured"
+        if email_enabled
+        else "disabled"
     )
     email_status_detail = (
-        "Resend API key configured"
-        if resend_configured
-        else "SMTP password configured"
-        if smtp_configured
-        else "No email provider secret configured"
+        f"{email_provider_name} configured"
+        if email_configured
+        else f"{email_provider_name} configuration incomplete"
     )
+    if not email_enabled:
+        email_status_detail = "Email notifications disabled in Admin Email Settings"
     cloudinary_status = (
         "healthy" if all([
             os.getenv("CLOUDINARY_CLOUD_NAME"),
@@ -3362,8 +3446,26 @@ def admin_dashboard():
         enquiries = cur.fetchall()
         email_settings = load_email_settings(conn)
         cur.execute(
+            """SELECT recipient, subject, provider, provider_message_id, sent_at
+            FROM email_logs WHERE status='Sent'
+            ORDER BY sent_at DESC, id DESC LIMIT 1"""
+        )
+        last_email_delivery = cur.fetchone()
+        cur.execute(
+            """SELECT status, last_error, updated_at FROM email_logs
+            WHERE category='test_email' ORDER BY updated_at DESC, id DESC LIMIT 1"""
+        )
+        last_email_test = cur.fetchone()
+        cur.execute(
+            """SELECT last_error, provider, updated_at FROM email_logs
+            WHERE last_error IS NOT NULL AND status!='Sent'
+            ORDER BY updated_at DESC, id DESC LIMIT 1"""
+        )
+        last_email_error = cur.fetchone()
+        cur.execute(
             """SELECT id, recipient, category, related_ref, subject, status,
-            attempts, next_attempt_at, last_error, created_at, sent_at
+            provider, provider_message_id, attempts, next_attempt_at,
+            last_error, created_at, sent_at
             FROM email_logs ORDER BY created_at DESC LIMIT 100"""
         )
         email_logs = cur.fetchall()
@@ -3379,6 +3481,44 @@ def admin_dashboard():
         images_by_apartment.setdefault(image["apartment_id"], []).append(image)
     for apartment in apartments:
         apartment["images"] = images_by_apartment.get(apartment["id"], [])
+    resend_dashboard_key_configured = bool(
+        email_settings.get("_resend_api_key_encrypted")
+    )
+    smtp_dashboard_password_configured = bool(
+        email_settings.get("_smtp_password_encrypted")
+    )
+    resend_api_key_configured = bool(
+        resend_dashboard_key_configured or os.getenv("RESEND_API_KEY")
+    )
+    smtp_password_configured = bool(
+        smtp_dashboard_password_configured or os.getenv("SMTP_PASSWORD")
+    )
+    if email_settings.get("provider") == "resend":
+        email_provider_status = (
+            "Configured"
+            if resend_api_key_configured and valid_email(email_settings["sender_email"])
+            else "Missing Resend API key or valid sender address"
+        )
+    else:
+        smtp_auth_missing = bool(
+            (
+                email_settings.get("smtp_username")
+                and not smtp_password_configured
+            )
+            or (
+                smtp_password_configured
+                and not email_settings.get("smtp_username")
+            )
+        )
+        email_provider_status = (
+            "Configured"
+            if email_settings.get("smtp_host")
+            and valid_email(email_settings["sender_email"])
+            and not smtp_auth_missing
+            else "Missing SMTP host, sender, or authentication credentials"
+        )
+    email_settings.pop("_resend_api_key_encrypted", None)
+    email_settings.pop("_smtp_password_encrypted", None)
     site_images = {
         "hero": [image for image in all_site_images if image["section"] == "hero"],
         "experience": [
@@ -3398,8 +3538,18 @@ def admin_dashboard():
         all_faqs=all_faqs,
         site_images=site_images,
         email_settings=email_settings,
-        resend_api_key_configured=bool(os.getenv("RESEND_API_KEY")),
-        smtp_password_configured=bool(os.getenv("SMTP_PASSWORD")),
+        resend_dashboard_key_configured=resend_dashboard_key_configured,
+        resend_api_key_configured=resend_api_key_configured,
+        smtp_dashboard_password_configured=smtp_dashboard_password_configured,
+        smtp_password_configured=smtp_password_configured,
+        email_encryption_key_configured=bool(
+            os.getenv("EMAIL_ENCRYPTION_KEY")
+            or os.getenv("EMAIL_CREDENTIAL_ENCRYPTION_KEY")
+        ),
+        email_provider_status=email_provider_status,
+        last_email_delivery=last_email_delivery,
+        last_email_test=last_email_test,
+        last_email_error=last_email_error,
         email_logs=email_logs,
         pending_email_count=sum(
             1 for entry in email_logs if entry["status"] == "Pending Retry"
@@ -3487,19 +3637,30 @@ def booking_status(booking_id):
 @app.route("/admin/email-settings", methods=["POST"])
 @admin_required
 def update_email_settings():
+    provider = request.form.get("provider", "smtp").strip().lower()
+    email_enabled = request.form.get("email_enabled") == "on"
     primary = request.form.get("primary_recipient", "").strip()
     additional = request.form.get("additional_recipients", "").strip()
     smtp_host = request.form.get("smtp_host", "").strip()
     smtp_port_text = request.form.get("smtp_port", "587").strip()
+    smtp_encryption = request.form.get("smtp_encryption", "starttls").strip().lower()
     smtp_username = request.form.get("smtp_username", "").strip()
     sender_email = request.form.get("sender_email", "").strip()
     sender_name = request.form.get("sender_name", "").strip()
+    resend_api_key = request.form.get("resend_api_key", "").strip()
+    clear_resend_api_key = request.form.get("clear_resend_api_key") == "on"
+    smtp_password = request.form.get("smtp_password", "").strip()
+    clear_smtp_password = request.form.get("clear_smtp_password") == "on"
 
     try:
+        if provider not in {"smtp", "resend"}:
+            raise ValueError("Choose SMTP or Resend API as the email provider.")
         parse_recipients(primary, additional)
         smtp_port = int(smtp_port_text)
         if not 1 <= smtp_port <= 65535:
             raise ValueError("SMTP port must be between 1 and 65535.")
+        if smtp_encryption not in {"starttls", "ssl"}:
+            raise ValueError("Choose STARTTLS or SSL for SMTP encryption.")
         if len(smtp_host) > 255 or any(char.isspace() for char in smtp_host):
             raise ValueError("Enter a valid SMTP host.")
         if len(smtp_username) > 254:
@@ -3510,15 +3671,38 @@ def update_email_settings():
             raise ValueError("Enter a valid sender email address.")
         if sender_email and not valid_email(sender_email):
             raise ValueError("Enter a valid sender email address.")
-    except ValueError as exc:
+        if len(resend_api_key) > 512:
+            raise ValueError("Resend API key is too long.")
+        if resend_api_key and clear_resend_api_key:
+            raise ValueError("Enter a new API key or choose to clear it, not both.")
+        if len(smtp_password) > 2048:
+            raise ValueError("SMTP password is too long.")
+        if smtp_password and clear_smtp_password:
+            raise ValueError(
+                "Enter a new SMTP password or choose to clear it, not both."
+            )
+        encrypted_resend_api_key = (
+            encrypt_resend_api_key(resend_api_key)
+            if resend_api_key
+            else ""
+        )
+        encrypted_smtp_password = (
+            encrypt_email_credential(smtp_password)
+            if smtp_password
+            else ""
+        )
+    except (RuntimeError, ValueError) as exc:
         flash(str(exc), "error")
         return admin_section("email-settings")
 
     values = {
+        "provider": provider,
+        "email_enabled": "1" if email_enabled else "0",
         "primary_recipient": primary,
         "additional_recipients": additional,
         "smtp_host": smtp_host,
         "smtp_port": str(smtp_port),
+        "smtp_encryption": smtp_encryption,
         "smtp_username": smtp_username,
         "sender_email": sender_email,
         "sender_name": sender_name or "Lisa Apartments",
@@ -3539,15 +3723,68 @@ def update_email_settings():
                 for key, value in values.items()
             ],
         )
+        if encrypted_resend_api_key:
+            cursor.execute(
+                """INSERT INTO site_settings (setting_key, setting_value)
+                VALUES (%s,%s)
+                ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)""",
+                (RESEND_API_KEY_SETTING, encrypted_resend_api_key),
+            )
+        elif clear_resend_api_key:
+            cursor.execute(
+                "DELETE FROM site_settings WHERE setting_key=%s",
+                (RESEND_API_KEY_SETTING,),
+            )
+        if encrypted_smtp_password:
+            cursor.execute(
+                """INSERT INTO site_settings (setting_key, setting_value)
+                VALUES (%s,%s)
+                ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)""",
+                (SMTP_PASSWORD_SETTING, encrypted_smtp_password),
+            )
+        elif clear_smtp_password:
+            cursor.execute(
+                "DELETE FROM site_settings WHERE setting_key=%s",
+                (SMTP_PASSWORD_SETTING,),
+            )
         connection.commit()
     finally:
         cursor.close()
         connection.close()
     flash(
-        "Email settings saved. Set RESEND_API_KEY in Render to use Resend, "
-        "or SMTP_PASSWORD to use SMTP.",
+        "Email settings saved. Dashboard Resend keys and SMTP passwords are "
+        "encrypted before storage.",
         "success",
     )
+    return admin_section("email-settings")
+
+
+@app.route("/admin/email-settings/test", methods=["POST"])
+@admin_required
+def test_email_settings():
+    recipient = request.form.get("test_recipient", "").strip()
+    if not valid_email(recipient):
+        flash("Enter a valid test recipient email address.", "error")
+        return admin_section("email-settings")
+
+    settings = load_email_settings()
+    sent = deliver_logged_email(
+        settings,
+        recipient,
+        "Lisa Apartments email configuration test",
+        branded_email(
+            "Email configuration test",
+            "<p>This message confirms the configured email provider is working.</p>",
+        ),
+        "This message confirms the configured email provider is working.",
+        "test_email",
+        None,
+        f"test-email:{uuid.uuid4().hex}",
+    )
+    if sent:
+        flash("Test email sent successfully.", "success")
+    else:
+        flash("Test email failed. See Email Logs for the safe error details.", "error")
     return admin_section("email-settings")
 
 

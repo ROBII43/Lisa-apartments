@@ -187,19 +187,28 @@
   {% if session.admin_role == 'super_admin' %}
   <section class="admin-panel" id="email-settings">
     <div class="admin-panel-heading"><div><span class="eyebrow">DELIVERY CONFIGURATION</span><h2>Email notification settings</h2></div></div>
-    <p class="admin-panel-note">Email credentials are never saved in TiDB or displayed here. Set <code>RESEND_API_KEY</code> as a Render secret to send through Resend; when configured, it takes priority over SMTP. Set <code>RESEND_FROM_EMAIL</code> to the verified sender address. Without a Resend key, SMTP uses <code>SMTP_PASSWORD</code>.</p>
+    <p class="admin-panel-note">SMTP passwords and Resend API keys entered here are encrypted before storage in TiDB and are never displayed. Configure <code>EMAIL_ENCRYPTION_KEY</code> in Render for the web service and cron job. Select one provider explicitly; failures do not switch providers. Render Free should use Resend API over HTTPS.</p>
     <form method="post" action="{{ url_for('update_email_settings') }}" class="settings-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <div class="admin-edit-form">
+        <label>Email provider<select name="provider"><option value="resend" {% if email_settings.provider == 'resend' %}selected{% endif %}>Resend API</option><option value="smtp" {% if email_settings.provider == 'smtp' %}selected{% endif %}>SMTP</option></select></label>
         <label>Primary notification email<input name="primary_recipient" type="email" value="{{ email_settings.primary_recipient }}" autocomplete="email"></label>
         <label class="admin-field-full">Additional notification emails<textarea name="additional_recipients" rows="3" placeholder="One address per line, or separate with commas">{{ email_settings.additional_recipients }}</textarea></label>
+        <label>Sender email<input name="sender_email" type="email" value="{{ email_settings.sender_email }}" required></label>
+        <label>Sender display name<input name="sender_name" value="{{ email_settings.sender_name }}" maxlength="150"></label>
         <label>SMTP host<input name="smtp_host" value="{{ email_settings.smtp_host }}" placeholder="smtp.gmail.com"></label>
         <label>SMTP port<input name="smtp_port" type="number" min="1" max="65535" value="{{ email_settings.smtp_port or '587' }}"></label>
+        <label>SMTP encryption<select name="smtp_encryption"><option value="starttls" {% if email_settings.smtp_encryption == 'starttls' %}selected{% endif %}>STARTTLS</option><option value="ssl" {% if email_settings.smtp_encryption == 'ssl' %}selected{% endif %}>SSL</option></select></label>
         <label>SMTP username<input name="smtp_username" value="{{ email_settings.smtp_username }}" autocomplete="username"></label>
-        <label>Sender email<input name="sender_email" type="email" value="{{ email_settings.sender_email }}"></label>
-        <label>Sender display name<input name="sender_name" value="{{ email_settings.sender_name }}" maxlength="150"></label>
+        <label class="admin-field-full">SMTP password or app password<input name="smtp_password" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved password"></label>
+        <label class="admin-field-full">Resend API key<input name="resend_api_key" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved key"></label>
       </div>
-      <p class="admin-panel-note">Resend API key: <strong>{{ 'configured' if resend_api_key_configured else 'not configured' }}</strong>; SMTP password: <strong>{{ 'configured' if smtp_password_configured else 'not configured' }}</strong>. Add the relevant secret to both the Render web service and cron job environment.</p>
+      <div class="email-notification-toggles">
+        <label class="checkbox-label"><input type="checkbox" name="email_enabled" {% if email_settings.email_enabled == '1' %}checked{% endif %}> Enable email notifications</label>
+        <label class="checkbox-label"><input type="checkbox" name="clear_resend_api_key"> Remove the saved dashboard Resend key</label>
+        <label class="checkbox-label"><input type="checkbox" name="clear_smtp_password"> Remove the saved SMTP password</label>
+      </div>
+      <p class="admin-panel-note">Selected provider status: <strong>{{ email_provider_status }}</strong>. Saved Resend key: <strong>{{ 'configured' if resend_dashboard_key_configured else 'not configured' }}</strong>; saved SMTP password: <strong>{{ 'configured' if smtp_dashboard_password_configured else 'not configured' }}</strong>; encryption key: <strong>{{ 'configured' if email_encryption_key_configured else 'not configured' }}</strong>.</p>
       <div class="email-notification-toggles">
         <label class="checkbox-label"><input type="checkbox" name="notify_bookings" {% if email_settings.notify_bookings == '1' %}checked{% endif %}> Booking notifications</label>
         <label class="checkbox-label"><input type="checkbox" name="notify_contacts" {% if email_settings.notify_contacts == '1' %}checked{% endif %}> Contact notifications</label>
@@ -208,14 +217,24 @@
       </div>
       <button class="btn btn-dark">Save email settings</button>
     </form>
+    <form method="post" action="{{ url_for('test_email_settings') }}" class="settings-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>Send a test email to<input name="test_recipient" type="email" value="{{ email_settings.primary_recipient }}" required></label>
+      <button class="small-btn">Test email configuration</button>
+    </form>
+    <div class="admin-panel-note">
+      <p>Last test: <strong>{{ last_email_test.status if last_email_test else 'Not tested' }}</strong>{% if last_email_test and last_email_test.updated_at %} · {{ last_email_test.updated_at }}{% endif %}</p>
+      <p>Last successful delivery: {% if last_email_delivery %}<strong>{{ last_email_delivery.provider }}</strong> to {{ last_email_delivery.recipient }} · {{ last_email_delivery.sent_at }}{% if last_email_delivery.provider_message_id %} · ID {{ last_email_delivery.provider_message_id }}{% endif %}{% else %}None yet{% endif %}</p>
+      <p>Last error: {% if last_email_error %}<strong>{{ last_email_error.provider }}</strong> · {{ last_email_error.last_error }} · {{ last_email_error.updated_at }}{% else %}None{% endif %}</p>
+    </div>
   </section>
 
   <section class="admin-panel" id="email-logs">
     <div class="admin-panel-heading"><div><span class="eyebrow">DELIVERY HISTORY</span><h2>Email logs</h2></div><span class="admin-count">{{ email_logs|length }} recent</span></div>
-    <div class="table-scroll"><table><thead><tr><th>Recipient</th><th>Subject</th><th>Category / reference</th><th>Status</th><th>Attempts</th><th>Error</th><th>Created</th><th>Action</th></tr></thead><tbody>
+    <div class="table-scroll"><table><thead><tr><th>Recipient</th><th>Subject</th><th>Category / reference</th><th>Provider</th><th>Provider message ID</th><th>Status</th><th>Attempts</th><th>Error</th><th>Created</th><th>Action</th></tr></thead><tbody>
       {% for item in email_logs %}
-        <tr><td>{{ item.recipient or 'No recipient configured' }}</td><td>{{ item.subject }}</td><td>{{ item.category }}{% if item.related_ref %}<br>{{ item.related_ref }}{% endif %}</td><td>{{ item.status }}</td><td>{{ item.attempts }}</td><td class="email-log-error">{{ item.last_error or '—' }}</td><td>{{ item.created_at }}</td><td>{% if item.recipient and item.status != 'Sent' %}<form method="post" action="{{ url_for('retry_email_log', email_log_id=item.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="small-btn">Retry</button></form>{% else %}—{% endif %}</td></tr>
-      {% else %}<tr><td colspan="8" class="table-empty">No email deliveries recorded yet.</td></tr>{% endfor %}
+        <tr><td>{{ item.recipient or 'No recipient configured' }}</td><td>{{ item.subject }}</td><td>{{ item.category }}{% if item.related_ref %}<br>{{ item.related_ref }}{% endif %}</td><td>{{ item.provider }}</td><td>{{ item.provider_message_id or '—' }}</td><td>{{ item.status }}</td><td>{{ item.attempts }}</td><td class="email-log-error">{{ item.last_error or '—' }}</td><td>{{ item.created_at }}</td><td>{% if item.recipient and item.status != 'Sent' %}<form method="post" action="{{ url_for('retry_email_log', email_log_id=item.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="small-btn">Retry</button></form>{% else %}—{% endif %}</td></tr>
+      {% else %}<tr><td colspan="10" class="table-empty">No email deliveries recorded yet.</td></tr>{% endfor %}
     </tbody></table></div>
   </section>
   {% endif %}

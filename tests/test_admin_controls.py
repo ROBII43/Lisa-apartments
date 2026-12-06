@@ -3,11 +3,13 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 
+from cryptography.fernet import Fernet
 import mysql.connector
 from openpyxl import load_workbook
 
 import app as website
 import database
+import email_service
 
 
 class AdminControlTests(unittest.TestCase):
@@ -73,6 +75,114 @@ class AdminControlTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 403)
         connection.close.assert_called_once()
+
+    def test_email_settings_encrypts_provider_credentials_before_storage(self):
+        admin_cursor = Mock()
+        admin_cursor.fetchone.return_value = {
+            "id": 1,
+            "username": "owner",
+            "role": "super_admin",
+        }
+        admin_connection = Mock()
+        admin_connection.cursor.return_value = admin_cursor
+        settings_cursor = Mock()
+        settings_connection = Mock()
+        settings_connection.cursor.return_value = settings_cursor
+        encryption_key = Fernet.generate_key().decode("ascii")
+        client = website.app.test_client()
+        with client.session_transaction() as session:
+            session["admin_id"] = 1
+            session["_csrf_token"] = "csrf-test"
+
+        with patch.object(
+            website,
+            "db",
+            side_effect=[admin_connection, settings_connection],
+        ), patch.dict(
+            "os.environ",
+            {"EMAIL_CREDENTIAL_ENCRYPTION_KEY": encryption_key},
+        ):
+            response = client.post(
+                "/admin/email-settings",
+                data={
+                    "csrf_token": "csrf-test",
+                    "primary_recipient": "admin@example.com",
+                    "sender_email": "onboarding@resend.dev",
+                    "sender_name": "Lisa Apartments",
+                    "smtp_port": "587",
+                    "provider": "resend",
+                    "resend_api_key": "test-dashboard-key",
+                    "smtp_password": "test-dashboard-smtp",
+                    "notify_bookings": "on",
+                },
+            )
+
+        self.assertEqual(response.status_code, 302)
+        stored_resend_key = settings_cursor.execute.call_args_list[0].args[1][1]
+        stored_smtp_password = settings_cursor.execute.call_args_list[1].args[1][1]
+        self.assertNotEqual(stored_resend_key, "test-dashboard-key")
+        self.assertNotEqual(stored_smtp_password, "test-dashboard-smtp")
+        with patch.dict(
+            "os.environ",
+            {"EMAIL_CREDENTIAL_ENCRYPTION_KEY": encryption_key},
+        ):
+            self.assertEqual(
+                email_service.decrypt_resend_api_key(stored_resend_key),
+                "test-dashboard-key",
+            )
+            self.assertEqual(
+                email_service.decrypt_email_credential(stored_smtp_password),
+                "test-dashboard-smtp",
+            )
+        self.assertNotIn(
+            "test-dashboard-key",
+            repr(settings_cursor.executemany.call_args.args[1]),
+        )
+        self.assertNotIn(
+            "test-dashboard-smtp",
+            repr(settings_cursor.executemany.call_args.args[1]),
+        )
+        self.assertNotIn("test-dashboard-key", stored_resend_key)
+        self.assertNotIn("test-dashboard-smtp", stored_smtp_password)
+
+    def test_test_email_route_uses_logged_delivery_for_recipient(self):
+        admin_cursor = Mock()
+        admin_cursor.fetchone.return_value = {
+            "id": 1,
+            "username": "owner",
+            "role": "super_admin",
+        }
+        admin_connection = Mock()
+        admin_connection.cursor.return_value = admin_cursor
+        client = website.app.test_client()
+        with client.session_transaction() as session:
+            session["admin_id"] = 1
+            session["_csrf_token"] = "csrf-test"
+
+        with patch.object(
+            website,
+            "db",
+            return_value=admin_connection,
+        ), patch.object(
+            website,
+            "load_email_settings",
+            return_value={"provider": "resend"},
+        ), patch.object(
+            website,
+            "deliver_logged_email",
+            return_value=True,
+        ) as deliver:
+            response = client.post(
+                "/admin/email-settings/test",
+                data={
+                    "csrf_token": "csrf-test",
+                    "test_recipient": "test@example.com",
+                },
+            )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(deliver.call_args.args[1], "test@example.com")
+        self.assertEqual(deliver.call_args.args[5], "test_email")
 
     def test_log_xlsx_export_neutralizes_formulas(self):
         response = website.export_logs_xlsx(
