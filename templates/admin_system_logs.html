@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}System Logs | Lisa Apartments{% endblock %}
+{% block content %}
+<section class="admin-wrap">
+  <div class="admin-top"><div><span class="eyebrow">OPERATIONS</span><h1>System logs</h1></div><a class="btn btn-outline-dark" href="{{ url_for('admin_dashboard') }}">Back to dashboard</a></div>
+  <form method="get" class="admin-edit-form">
+    <label>Search<input type="search" name="q" value="{{ search }}"></label>
+    <label>Category<input name="category" value="{{ category }}" placeholder="Application, AI assistant"></label>
+    <label>Severity<select name="level"><option value="">All</option>{% for value in ['INFO','WARNING','ERROR','CRITICAL'] %}<option value="{{ value }}" {% if level==value %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+    <button class="small-btn">Filter</button>
+  </form>
+  <p><a class="small-btn" href="{{ url_for('export_system_logs_csv') }}">Export CSV</a> <a class="small-btn" href="{{ url_for('export_system_logs_xlsx') }}">Export Excel</a></p>
+  <div class="table-scroll"><table><thead><tr><th>Time</th><th>Level</th><th>Category</th><th>Event</th><th>Status</th><th>Details</th></tr></thead><tbody>
+    {% for log in logs %}<tr><td>{{ log.created_at }}</td><td><span class="status">{{ log.level }}</span></td><td>{{ log.category }}</td><td>{{ log.event }}</td><td>{{ 'Success' if log.success_status else 'Failure' }}</td><td>{{ log.description or log.error_details or '—' }}</td></tr>
+    {% else %}<tr><td colspan="6" class="table-empty">No system log entries.</td></tr>{% endfor %}
+  </tbody></table></div>
+  <p>Page {{ page }} of {{ pages }} · {{ total }} records</p>
+</section>
+{% endblock %}

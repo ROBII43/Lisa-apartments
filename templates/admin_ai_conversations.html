@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}AI Conversations | Lisa Apartments{% endblock %}
+{% block content %}
+<section class="admin-wrap">
+  <div class="admin-top"><div><span class="eyebrow">ASSISTANT MONITORING</span><h1>AI conversations</h1></div><a class="btn btn-outline-dark" href="{{ url_for('admin_dashboard') }}">Back to dashboard</a></div>
+  <div class="table-scroll"><table><thead><tr><th>Reference</th><th>Date</th><th>Status</th><th>Messages</th><th>Booking started</th><th>Inquiry submitted</th><th>Escalated</th><th>Errors</th></tr></thead><tbody>
+    {% for conversation in conversations %}<tr><td>{{ conversation.conversation_uuid }}</td><td>{{ conversation.created_at }}</td><td>{{ conversation.status }}</td><td>{{ conversation.message_count }}</td><td>{{ 'Yes' if conversation.booking_started else 'No' }}</td><td>{{ 'Yes' if conversation.inquiry_submitted else 'No' }}</td><td>{{ 'Yes' if conversation.escalated else 'No' }}</td><td>{{ conversation.ai_error or '—' }}</td></tr>
+    {% else %}<tr><td colspan="8" class="table-empty">No AI conversations yet.</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+{% endblock %}

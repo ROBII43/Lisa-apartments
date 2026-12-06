@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS admins (
   id INT AUTO_INCREMENT PRIMARY KEY,
   username VARCHAR(80) NOT NULL UNIQUE,
   password_hash VARCHAR(255) NOT NULL,
+  role VARCHAR(30) NOT NULL DEFAULT 'super_admin',
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -33,7 +34,8 @@ CREATE TABLE IF NOT EXISTS bookings (
   check_out_time TIME NULL,
   guests INT NOT NULL DEFAULT 1,
   notes TEXT,
-  status ENUM('Pending','Confirmed','Cancelled','Completed') NOT NULL DEFAULT 'Pending',
+  booking_value DECIMAL(10,2) NULL,
+  status ENUM('Pending','Confirmed','Approved','Rejected','Cancelled','Completed') NOT NULL DEFAULT 'Pending',
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_booking_apartment FOREIGN KEY (apartment_id) REFERENCES apartments(id) ON DELETE SET NULL
 );
@@ -42,8 +44,72 @@ CREATE TABLE IF NOT EXISTS enquiries (
   id INT AUTO_INCREMENT PRIMARY KEY,
   name VARCHAR(150) NOT NULL,
   phone VARCHAR(40) NOT NULL,
+  email VARCHAR(254) NULL,
+  subject VARCHAR(255) NULL,
   message TEXT NOT NULL,
+  category ENUM('contact','inquiry') NOT NULL DEFAULT 'contact',
+  status ENUM('New','In Progress','Responded','Closed') NOT NULL DEFAULT 'New',
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS booking_action_tokens (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  booking_id INT NOT NULL,
+  action ENUM('approve','reject') NOT NULL,
+  token_hash CHAR(64) NOT NULL UNIQUE,
+  expires_at DATETIME NOT NULL,
+  consumed_at DATETIME NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_booking_action_expiry (booking_id, expires_at),
+  CONSTRAINT fk_booking_action_booking
+    FOREIGN KEY (booking_id) REFERENCES bookings(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS booking_status_history (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  booking_id INT NOT NULL,
+  old_status VARCHAR(30) NULL,
+  new_status VARCHAR(30) NOT NULL,
+  actor_type VARCHAR(30) NOT NULL,
+  actor_id INT NULL,
+  reason TEXT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_booking_history_booking (booking_id, created_at),
+  CONSTRAINT fk_booking_history_booking
+    FOREIGN KEY (booking_id) REFERENCES bookings(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS email_logs (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  dedupe_key VARCHAR(255) NOT NULL UNIQUE,
+  recipient VARCHAR(254) NOT NULL,
+  category VARCHAR(50) NOT NULL,
+  related_ref VARCHAR(100) NULL,
+  subject VARCHAR(255) NOT NULL,
+  html_body MEDIUMTEXT NOT NULL,
+  text_body MEDIUMTEXT NOT NULL,
+  status ENUM('Sent','Failed','Pending Retry') NOT NULL DEFAULT 'Pending Retry',
+  attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  next_attempt_at DATETIME NULL,
+  last_error TEXT NULL,
+  sent_at DATETIME NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_email_logs_retry (status, next_attempt_at, attempts),
+  INDEX idx_email_logs_created (created_at)
+);
+
+CREATE TABLE IF NOT EXISTS monthly_report_runs (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  period_start DATE NOT NULL,
+  period_end DATE NOT NULL,
+  status ENUM('Pending','Pending Retry','Sent','Failed') NOT NULL DEFAULT 'Pending',
+  last_error TEXT NULL,
+  started_at DATETIME NOT NULL,
+  completed_at DATETIME NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_monthly_report_period (period_start, period_end)
 );
 
 CREATE TABLE IF NOT EXISTS site_settings (
@@ -81,4 +147,74 @@ CREATE TABLE IF NOT EXISTS apartment_images (
   CONSTRAINT fk_apartment_image_apartment
     FOREIGN KEY (apartment_id) REFERENCES apartments(id) ON DELETE CASCADE,
   INDEX idx_apartment_images_order (apartment_id, sort_order, id)
+);
+
+CREATE TABLE IF NOT EXISTS system_logs (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  log_uuid CHAR(36) NOT NULL UNIQUE,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  level VARCHAR(16) NOT NULL DEFAULT 'INFO',
+  category VARCHAR(50) NOT NULL,
+  event VARCHAR(150) NOT NULL,
+  description TEXT NULL,
+  admin_id INT NULL,
+  admin_username VARCHAR(80) NULL,
+  related_ref VARCHAR(100) NULL,
+  ip_address VARCHAR(45) NULL,
+  correlation_id VARCHAR(64) NULL,
+  success_status BOOLEAN NULL,
+  error_details TEXT NULL,
+  INDEX idx_system_logs_created (created_at),
+  INDEX idx_system_logs_filter (category, level, created_at)
+);
+
+CREATE TABLE IF NOT EXISTS system_logs_archive LIKE system_logs;
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  actor_type VARCHAR(30) NOT NULL DEFAULT 'system',
+  actor_id INT NULL,
+  actor_name VARCHAR(150) NULL,
+  action VARCHAR(150) NOT NULL,
+  affected_module VARCHAR(80) NOT NULL,
+  affected_record VARCHAR(150) NULL,
+  previous_value MEDIUMTEXT NULL,
+  new_value MEDIUMTEXT NULL,
+  ip_address VARCHAR(45) NULL,
+  correlation_id VARCHAR(64) NULL,
+  success_status BOOLEAN NOT NULL DEFAULT TRUE,
+  reference_id VARCHAR(100) NULL,
+  INDEX idx_audit_logs_created (created_at),
+  INDEX idx_audit_logs_filter (affected_module, action, created_at)
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs_archive LIKE audit_logs;
+
+CREATE TABLE IF NOT EXISTS ai_conversations (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  conversation_uuid CHAR(36) NOT NULL UNIQUE,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  status VARCHAR(30) NOT NULL DEFAULT 'active',
+  inquiry_category VARCHAR(80) NULL,
+  booking_started BOOLEAN NOT NULL DEFAULT FALSE,
+  inquiry_submitted BOOLEAN NOT NULL DEFAULT FALSE,
+  escalated BOOLEAN NOT NULL DEFAULT FALSE,
+  ai_error TEXT NULL,
+  estimated_usage MEDIUMTEXT NULL,
+  ip_address VARCHAR(45) NULL,
+  INDEX idx_ai_conversations_created (created_at),
+  INDEX idx_ai_conversations_status (status)
+);
+
+CREATE TABLE IF NOT EXISTS ai_messages (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  conversation_id BIGINT NOT NULL,
+  role ENUM('customer','assistant','system') NOT NULL,
+  message TEXT NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_ai_messages_conversation (conversation_id, created_at),
+  CONSTRAINT fk_ai_message_conversation
+    FOREIGN KEY (conversation_id) REFERENCES ai_conversations(id) ON DELETE CASCADE
 );

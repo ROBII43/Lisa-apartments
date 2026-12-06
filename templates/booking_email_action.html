@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Secure Booking Review | Lisa Apartments{% endblock %}
+{% block content %}
+<section class="section email-action-wrap">
+  {% if action %}
+    <div class="booking-form email-action-card">
+      <span class="eyebrow">SECURE BOOKING REVIEW</span>
+      <h1>{{ 'Approve' if action.action == 'approve' else 'Reject' }} booking {{ action.booking_reference }}</h1>
+      <p>Opening this page has not changed the booking. Confirm the action below. This secure link can only be used once and expires after 48 hours.</p>
+      <dl class="email-action-details">
+        <dt>Guest</dt><dd>{{ action.guest_name }}</dd>
+        <dt>Phone</dt><dd>{{ action.guest_phone }}</dd>
+        <dt>Email</dt><dd>{{ action.guest_email or 'Not provided' }}</dd>
+        <dt>Apartment</dt><dd>{{ action.apartment_name or 'Any available' }}</dd>
+        <dt>Dates</dt><dd>{{ action.check_in }} to {{ action.check_out }}</dd>
+        <dt>Guests</dt><dd>{{ action.guests }}</dd>
+      </dl>
+      <form method="post" class="email-action-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {% if action.action == 'reject' %}
+          <label for="rejection-reason">Reason for rejection <span class="required-mark">*</span>
+            <textarea id="rejection-reason" name="reason" rows="5" maxlength="2000" required></textarea>
+          </label>
+          <button class="btn btn-dark" type="submit">Confirm rejection</button>
+        {% else %}
+          <button class="btn btn-dark" type="submit">Confirm approval</button>
+        {% endif %}
+      </form>
+    </div>
+  {% else %}
+    <div class="booking-form email-action-card">
+      <span class="eyebrow">LINK UNAVAILABLE</span>
+      <h1>This booking action is no longer available.</h1>
+      <p>The link may have expired, already been used, or the booking may have been updated.</p>
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Booking Review | Lisa Apartments{% endblock %}
+{% block content %}
+<section class="section email-action-wrap">
+  <div class="booking-form email-action-card">
+    {% if success %}
+      <span class="eyebrow">BOOKING UPDATED</span>
+      <h1>{{ booking_reference }} is {{ status|lower }}.</h1>
+      <p>The booking status has been saved. Any email delivery problem is recorded for administrator review.</p>
+    {% else %}
+      <span class="eyebrow">LINK UNAVAILABLE</span>
+      <h1>This booking action is no longer available.</h1>
+      <p>The link may have expired, already been used, or the booking may have been updated.</p>
+    {% endif %}
+    <a class="text-link" href="{{ url_for('home') }}">Return to Lisa Apartments <span aria-hidden="true">↗</span></a>
+  </div>
+</section>
+{% endblock %}

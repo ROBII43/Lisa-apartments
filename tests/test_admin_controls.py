@@ -1,0 +1,163 @@
+import io
+import json
+import unittest
+from unittest.mock import Mock, patch
+
+from openpyxl import load_workbook
+
+import app as website
+
+
+class AdminControlTests(unittest.TestCase):
+    def test_role_permissions_are_restricted_by_role(self):
+        self.assertTrue(website.role_can_access("super_admin", "admin_ai_settings"))
+        self.assertTrue(website.role_can_access("booking_manager", "booking_status"))
+        self.assertFalse(website.role_can_access("booking_manager", "delete_apartment"))
+        self.assertTrue(website.role_can_access("content_manager", "update_settings"))
+        self.assertFalse(website.role_can_access("content_manager", "booking_status"))
+        self.assertTrue(website.role_can_access("auditor", "admin_audit_logs"))
+        self.assertFalse(website.role_can_access("auditor", "update_log_retention"))
+        self.assertFalse(website.role_can_access("unknown", "admin_system_health"))
+
+    def test_background_log_context_does_not_require_http_request(self):
+        self.assertIsNone(website.safe_client_ip())
+
+    def test_booking_manager_cannot_open_ai_settings(self):
+        cursor = Mock()
+        cursor.fetchone.return_value = {
+            "id": 12,
+            "username": "booking",
+            "role": "booking_manager",
+        }
+        connection = Mock()
+        connection.cursor.return_value = cursor
+        client = website.app.test_client()
+        with client.session_transaction() as session:
+            session["admin_id"] = 12
+
+        with patch.object(website, "db", return_value=connection):
+            response = client.get("/admin/ai-settings")
+
+        self.assertEqual(response.status_code, 403)
+        connection.close.assert_called_once()
+
+    def test_log_xlsx_export_neutralizes_formulas(self):
+        response = website.export_logs_xlsx(
+            [{"event": "=1+1", "description": "safe"}],
+            ["event", "description"],
+            "logs.xlsx",
+            "System Logs",
+        )
+
+        workbook = load_workbook(io.BytesIO(response.get_data()), data_only=False)
+        sheet = workbook["System Logs"]
+        self.assertEqual(sheet["A2"].value, "'=1+1")
+        self.assertTrue(sheet["A1"].font.bold)
+        self.assertEqual(
+            response.mimetype,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+
+    @patch.dict("os.environ", {"AI_API_KEY": "test-key"}, clear=False)
+    @patch("app.urllib.request.urlopen")
+    def test_openai_provider_uses_configured_model_and_server_key(self, urlopen):
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = json.dumps({
+            "choices": [{"message": {"content": "Hello."}}],
+        }).encode("utf-8")
+        urlopen.return_value = response
+
+        reply = website.call_configured_ai(
+            {
+                "ai_provider": "OpenAI",
+                "ai_model": "test-model",
+                "ai_business_description": "",
+                "ai_policies": "",
+            },
+            "Hello?",
+            [],
+            [],
+        )
+
+        self.assertEqual(reply, "Hello.")
+        request = urlopen.call_args.args[0]
+        self.assertEqual(request.full_url, "https://api.openai.com/v1/chat/completions")
+        self.assertEqual(request.get_header("Authorization"), "Bearer test-key")
+        self.assertEqual(json.loads(request.data)["model"], "test-model")
+
+    @patch.object(
+        website,
+        "load_log_retention_settings",
+        return_value={
+            "system_log_retention_days": 90,
+            "audit_log_retention_days": 90,
+        },
+    )
+    @patch.object(website, "db")
+    def test_expired_logs_are_archived_before_active_rows_are_deleted(
+        self,
+        db_factory,
+        _retention_settings,
+    ):
+        events = []
+        selected_tables = set()
+
+        class FakeCursor:
+            def __init__(self, table):
+                self.table = table
+                self.rowcount = 0
+
+            def execute(self, query, _params=()):
+                if query.startswith("SELECT id FROM"):
+                    if self.table in selected_tables:
+                        self.rows = []
+                    else:
+                        selected_tables.add(self.table)
+                        self.rows = [(7,)]
+                elif query.startswith("INSERT INTO"):
+                    events.append(("archive", self.table))
+                    self.rowcount = 1
+                elif query.startswith("DELETE FROM"):
+                    events.append(("delete", self.table))
+                    self.rowcount = 1
+
+            def fetchall(self):
+                return self.rows
+
+            def close(self):
+                pass
+
+        class FakeConnection:
+            def __init__(self, table):
+                self.table = table
+
+            def cursor(self):
+                return FakeCursor(self.table)
+
+            def commit(self):
+                events.append(("commit", self.table))
+
+            def rollback(self):
+                events.append(("rollback", self.table))
+
+            def close(self):
+                pass
+
+        connection_count = [0]
+
+        def make_connection():
+            table = "system_logs" if connection_count[0] < 2 else "audit_logs"
+            connection_count[0] += 1
+            return FakeConnection(table)
+
+        db_factory.side_effect = make_connection
+
+        result = website.archive_expired_logs(batch_size=10)
+
+        self.assertEqual(result, {"system_logs": 1, "audit_logs": 1})
+        self.assertLess(events.index(("archive", "system_logs")),
+                        events.index(("delete", "system_logs")))
+        self.assertLess(events.index(("archive", "audit_logs")),
+                        events.index(("delete", "audit_logs")))

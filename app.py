@@ -1,13 +1,24 @@
 import io
 import hmac
+import hashlib
+import html
 import math
 import os
 import re
 import secrets
 import uuid
-from datetime import datetime, timedelta
+import json
+import time
+import csv
+import urllib.request
+import urllib.error
+from copy import copy
+from calendar import monthrange
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from functools import wraps
 from pathlib import Path
+from zoneinfo import ZoneInfo
 from urllib.parse import quote, unquote, urlsplit
 from xml.sax.saxutils import escape
 
@@ -19,18 +30,33 @@ from flask import (
     Flask,
     abort,
     flash,
+    has_request_context,
     jsonify,
     redirect,
     render_template,
     request,
+    Response,
     send_from_directory,
     session,
     url_for,
 )
 from mysql.connector.errors import Error as MySQLConnectorError
+from openpyxl import Workbook
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from database import ensure_schema, get_connection
+from email_service import (
+    EmailDeliveryError,
+    parse_recipients,
+    send_email,
+    valid_email,
+)
+from reporting import (
+    build_report,
+    create_pdf,
+    create_xlsx,
+    report_period,
+)
 
 load_dotenv()
 
@@ -41,6 +67,72 @@ app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_SECURE"] = os.getenv("SESSION_COOKIE_SECURE", "0") == "1"
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = timedelta(days=1)
+app.config["EMAIL_ACTION_TTL_HOURS"] = 48
+app.config["EMAIL_MAX_ATTEMPTS"] = 5
+
+DEFAULT_EMAIL_SETTINGS = {
+    "primary_recipient": "",
+    "additional_recipients": "",
+    "smtp_host": os.getenv("SMTP_HOST", ""),
+    "smtp_port": os.getenv("SMTP_PORT", "587"),
+    "smtp_username": os.getenv("SMTP_USERNAME", ""),
+    "sender_email": os.getenv("SMTP_SENDER_EMAIL", ""),
+    "sender_name": os.getenv("SMTP_SENDER_NAME", "Lisa Apartments"),
+    "notify_bookings": "1",
+    "notify_contacts": "1",
+    "notify_inquiries": "1",
+    "monthly_reports": "1",
+}
+
+EMAIL_SETTING_KEYS = tuple(DEFAULT_EMAIL_SETTINGS)
+REPORT_TIMEZONE = ZoneInfo("Africa/Nairobi")
+ADMIN_ROLES = {
+    "super_admin": "Super administrator",
+    "booking_manager": "Booking manager",
+    "content_manager": "Content manager",
+    "auditor": "Auditor",
+}
+ROLE_ENDPOINTS = {
+    "booking_manager": {
+        "admin_logout",
+        "admin_dashboard",
+        "booking_status",
+        "update_enquiry_status",
+        "export_report",
+        "send_report_manually",
+    },
+    "content_manager": {
+        "admin_logout",
+        "admin_dashboard",
+        "add_apartment",
+        "update_apartment",
+        "toggle_apartment",
+        "delete_apartment",
+        "upload_apartment_images",
+        "replace_uploaded_image",
+        "delete_apartment_image",
+        "upload_site_images",
+        "delete_site_image",
+        "update_settings",
+        "update_brand_assets",
+        "delete_brand_asset",
+        "add_faq",
+        "update_faq",
+        "delete_faq",
+    },
+    "auditor": {
+        "admin_logout",
+        "admin_dashboard",
+        "admin_system_logs",
+        "export_system_logs_csv",
+        "export_system_logs_xlsx",
+        "admin_audit_logs",
+        "export_audit_logs_csv",
+        "export_audit_logs_xlsx",
+        "admin_system_health",
+        "admin_ai_conversations",
+    },
+}
 
 SEO_PAGE_METADATA = {
     "home": (
@@ -76,8 +168,14 @@ def security_headers(response):
             "Strict-Transport-Security",
             "max-age=31536000; includeSubDomains",
         )
-    if request.path == "/admin" or request.path.startswith(("/admin/", "/api/")):
+    if (
+        request.path == "/admin"
+        or request.path.startswith(("/admin/", "/api/", "/booking-action/"))
+    ):
         response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
+        response.headers["Cache-Control"] = "no-store"
+    if request.path.startswith("/booking-action/"):
+        response.headers["Referrer-Policy"] = "no-referrer"
     return response
 
 UPLOAD_DIRECTORY = Path(
@@ -117,6 +215,1206 @@ DEFAULT_SITE_SETTINGS = {
 def db():
     ensure_schema()
     return get_connection()
+
+
+def utc_now_naive():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+AI_DEFAULT_SETTINGS = {
+    "ai_enabled": "0",
+    "ai_provider": os.getenv("AI_PROVIDER", "OpenAI"),
+    "ai_model": os.getenv("AI_MODEL", ""),
+    "ai_assistant_name": "Lisa Assistant",
+    "ai_welcome_message": "Hello! I can help you explore apartments, check dates and prepare a stay request.",
+    "ai_tone": "Warm and professional",
+    "ai_business_description": "",
+    "ai_accommodation_info": "",
+    "ai_faqs": "",
+    "ai_policies": "",
+    "ai_escalation_email": "",
+    "ai_max_conversation_messages": "30",
+}
+
+_AI_RATE_WINDOW = {}
+
+
+def safe_client_ip():
+    if not has_request_context():
+        return None
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    if forwarded:
+        return forwarded.split(",", 1)[0].strip()[:45]
+    return (request.remote_addr or "")[:45]
+
+
+def redacted_text(value):
+    text = str(value or "")
+    text = re.sub(
+        r"(?i)(api[_-]?key|password|secret|token|authorization)\s*[=:]\s*[^,\s;&]+",
+        r"\1=[REDACTED]",
+        text,
+    )
+    return text[:8000]
+
+
+def record_system_log(category, event, description="", level="INFO",
+                     related_ref=None, success=True, error_details=None,
+                     connection=None):
+    owns_connection = connection is None
+    connection = connection or db()
+    cursor = connection.cursor()
+    in_request = has_request_context()
+    actor_id = session.get("admin_id") if in_request else None
+    actor_name = session.get("admin_username") if in_request else None
+    correlation_id = (
+        getattr(request, "correlation_id", uuid.uuid4().hex)
+        if in_request
+        else uuid.uuid4().hex
+    )
+    try:
+        cursor.execute(
+            """INSERT INTO system_logs
+            (log_uuid, created_at, level, category, event, description,
+             admin_id, admin_username, related_ref, ip_address,
+             correlation_id, success_status, error_details)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (
+                str(uuid.uuid4()),
+                datetime.now(REPORT_TIMEZONE).replace(tzinfo=None),
+                level[:16],
+                category[:50],
+                event[:150],
+                redacted_text(description),
+                actor_id,
+                actor_name,
+                str(related_ref)[:100] if related_ref is not None else None,
+                safe_client_ip(),
+                correlation_id[:64],
+                bool(success),
+                redacted_text(error_details) if error_details else None,
+            ),
+        )
+        connection.commit()
+    finally:
+        cursor.close()
+        if owns_connection:
+            connection.close()
+
+
+def record_audit(action, affected_module, affected_record=None,
+                 previous_value=None, new_value=None, reference_id=None,
+                 success=True, connection=None):
+    owns_connection = connection is None
+    connection = connection or db()
+    cursor = connection.cursor()
+    in_request = has_request_context()
+    actor_id = session.get("admin_id") if in_request else None
+    actor_name = session.get("admin_username") if in_request else None
+    correlation_id = (
+        getattr(request, "correlation_id", uuid.uuid4().hex)
+        if in_request
+        else uuid.uuid4().hex
+    )
+    try:
+        cursor.execute(
+            """INSERT INTO audit_logs
+            (created_at, actor_type, actor_id, actor_name, action,
+             affected_module, affected_record, previous_value, new_value,
+             ip_address, correlation_id, success_status, reference_id)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (
+                datetime.now(REPORT_TIMEZONE).replace(tzinfo=None),
+                "admin" if actor_id else "system",
+                actor_id,
+                actor_name,
+                action[:150],
+                affected_module[:80],
+                str(affected_record)[:150] if affected_record is not None else None,
+                redacted_text(previous_value) if previous_value is not None else None,
+                redacted_text(new_value) if new_value is not None else None,
+                safe_client_ip(),
+                correlation_id[:64],
+                bool(success),
+                str(reference_id)[:100] if reference_id is not None else None,
+            ),
+        )
+        connection.commit()
+    finally:
+        cursor.close()
+        if owns_connection:
+            connection.close()
+
+
+def load_log_retention_settings(connection=None):
+    setting_defaults = {
+        "system_log_retention_days": 90,
+        "audit_log_retention_days": 90,
+    }
+    owns_connection = connection is None
+    connection = connection or db()
+    cursor = connection.cursor()
+    try:
+        keys = tuple(setting_defaults)
+        cursor.execute(
+            "SELECT setting_key, setting_value FROM site_settings "
+            "WHERE setting_key IN (%s,%s)",
+            keys,
+        )
+        values = setting_defaults.copy()
+        values.update({key: value for key, value in cursor.fetchall()})
+        parsed = {}
+        for key, value in values.items():
+            try:
+                days = int(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Invalid log retention setting: {key}.") from exc
+            if days < 0 or days > 36500:
+                raise ValueError(f"Invalid log retention setting: {key}.")
+            parsed[key] = days
+        return parsed
+    finally:
+        cursor.close()
+        if owns_connection:
+            connection.close()
+
+
+def archive_expired_logs(now=None, batch_size=1000):
+    retention = load_log_retention_settings()
+    now = now or datetime.now(REPORT_TIMEZONE)
+    if now.tzinfo is not None:
+        now = now.astimezone(REPORT_TIMEZONE).replace(tzinfo=None)
+    tables = (
+        ("system_logs", "system_logs_archive", "system_log_retention_days"),
+        ("audit_logs", "audit_logs_archive", "audit_log_retention_days"),
+    )
+    archived = {}
+    for active_table, archive_table, setting_key in tables:
+        days = retention[setting_key]
+        if days == 0:
+            archived[active_table] = 0
+            continue
+        cutoff = now - timedelta(days=days)
+        moved = 0
+        while True:
+            connection = db()
+            cursor = connection.cursor()
+            try:
+                cursor.execute(
+                    f"SELECT id FROM `{active_table}` "
+                    "WHERE created_at < %s ORDER BY id LIMIT %s",
+                    (cutoff, batch_size),
+                )
+                ids = [row[0] for row in cursor.fetchall()]
+                if not ids:
+                    break
+                placeholders = ",".join(["%s"] * len(ids))
+                cursor.execute(
+                    f"INSERT INTO `{archive_table}` "
+                    f"SELECT * FROM `{active_table}` WHERE id IN ({placeholders})",
+                    tuple(ids),
+                )
+                cursor.execute(
+                    f"DELETE FROM `{active_table}` WHERE id IN ({placeholders})",
+                    tuple(ids),
+                )
+                moved += cursor.rowcount
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+            finally:
+                cursor.close()
+                connection.close()
+        archived[active_table] = moved
+    return archived
+
+
+def load_email_settings(connection=None):
+    owns_connection = connection is None
+    connection = connection or db()
+    cursor = connection.cursor()
+    try:
+        keys = tuple(f"email_{key}" for key in EMAIL_SETTING_KEYS)
+        placeholders = ",".join(["%s"] * len(keys))
+        cursor.execute(
+            f"SELECT setting_key, setting_value FROM site_settings "
+            f"WHERE setting_key IN ({placeholders})",
+            keys,
+        )
+        values = DEFAULT_EMAIL_SETTINGS.copy()
+        values.update(
+            {
+                key.removeprefix("email_"): value
+                for key, value in cursor.fetchall()
+            }
+        )
+        return values
+    finally:
+        cursor.close()
+        if owns_connection:
+            connection.close()
+
+
+def admin_notification_recipients(settings):
+    return parse_recipients(
+        settings.get("primary_recipient"),
+        settings.get("additional_recipients"),
+    )
+
+
+def recipient_dedupe_key(prefix, recipient):
+    fingerprint = hashlib.sha256(
+        recipient.strip().lower().encode("utf-8")
+    ).hexdigest()[:32]
+    return f"{prefix}:{fingerprint}"
+
+
+def record_unconfigured_notification(
+    category,
+    related_ref,
+    dedupe_key,
+    subject="Notification not sent",
+    html_body="",
+    text_body="",
+    error="No notification recipient is configured.",
+):
+    connection = db()
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            """INSERT IGNORE INTO email_logs
+            (dedupe_key, recipient, category, related_ref, subject,
+             html_body, text_body, status, last_error)
+            VALUES (%s,'',%s,%s,%s,%s,%s,'Failed',%s)""",
+            (
+                dedupe_key,
+                category,
+                related_ref,
+                subject[:255],
+                html_body,
+                text_body,
+                error[:2000],
+            ),
+        )
+        connection.commit()
+    finally:
+        cursor.close()
+        connection.close()
+
+
+def deliver_logged_email(
+    settings,
+    recipient,
+    subject,
+    html_body,
+    text_body,
+    category,
+    related_ref,
+    dedupe_key,
+    attachments=(),
+    force=False,
+    stored_html_body=None,
+    stored_text_body=None,
+):
+    connection = db()
+    cursor = connection.cursor(dictionary=True)
+    try:
+        cursor.execute(
+            """INSERT IGNORE INTO email_logs
+            (dedupe_key, recipient, category, related_ref, subject,
+             html_body, text_body, status, attempts, next_attempt_at)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,'Pending Retry',0,%s)""",
+            (
+                dedupe_key,
+                recipient,
+                category,
+                related_ref,
+                subject[:255],
+                stored_html_body if stored_html_body is not None else html_body,
+                stored_text_body if stored_text_body is not None else text_body,
+                utc_now_naive(),
+            ),
+        )
+        cursor.execute(
+            """SELECT id, status, attempts, next_attempt_at FROM email_logs
+            WHERE dedupe_key=%s FOR UPDATE""",
+            (dedupe_key,),
+        )
+        log_entry = cursor.fetchone()
+        if log_entry["status"] == "Sent":
+            connection.commit()
+            return True
+        if log_entry["status"] == "Failed" and not force:
+            connection.commit()
+            return False
+        now = utc_now_naive()
+        if (
+            log_entry["status"] == "Pending Retry"
+            and log_entry["next_attempt_at"] is not None
+            and log_entry["next_attempt_at"] > now
+        ):
+            connection.commit()
+            return False
+        attempt = log_entry["attempts"] + 1
+        try:
+            smtp_timeout = max(1, int(os.getenv("SMTP_TIMEOUT", "20")))
+        except ValueError:
+            smtp_timeout = 20
+        claim_until = now + timedelta(seconds=max(60, smtp_timeout + 30))
+        cursor.execute(
+            """UPDATE email_logs SET status='Pending Retry', attempts=%s,
+            next_attempt_at=%s WHERE id=%s""",
+            (attempt, claim_until, log_entry["id"]),
+        )
+        connection.commit()
+        email_log_id = log_entry["id"]
+    finally:
+        cursor.close()
+        connection.close()
+
+    try:
+        send_email(
+            settings,
+            recipient,
+            subject,
+            html_body,
+            text_body,
+            attachments,
+        )
+    except (EmailDeliveryError, RuntimeError, ValueError) as exc:
+        next_status = (
+            "Pending Retry"
+            if attempt < app.config["EMAIL_MAX_ATTEMPTS"]
+            else "Failed"
+        )
+        retry_delay = min(5 * (2 ** max(0, attempt - 1)), 360)
+        next_attempt = (
+            utc_now_naive() + timedelta(minutes=retry_delay)
+            if next_status == "Pending Retry"
+            else None
+        )
+        connection = db()
+        cursor = connection.cursor()
+        try:
+            cursor.execute(
+                """UPDATE email_logs SET status=%s, next_attempt_at=%s,
+                last_error=%s WHERE id=%s""",
+                (next_status, next_attempt, str(exc)[:2000], email_log_id),
+            )
+            connection.commit()
+        finally:
+            cursor.close()
+            connection.close()
+        app.logger.warning(
+            "Email delivery failed for category %s: %s",
+            category,
+            exc,
+        )
+        return False
+
+    connection = db()
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            """UPDATE email_logs SET status='Sent', sent_at=%s,
+            next_attempt_at=NULL, last_error=NULL WHERE id=%s""",
+            (utc_now_naive(), email_log_id),
+        )
+        connection.commit()
+    finally:
+        cursor.close()
+        connection.close()
+    return True
+
+
+def send_to_admins(
+    settings,
+    subject,
+    html_body,
+    text_body,
+    category,
+    related_ref,
+    dedupe_prefix,
+    attachments=(),
+    stored_html_body=None,
+    stored_text_body=None,
+):
+    try:
+        recipients = admin_notification_recipients(settings)
+    except ValueError as exc:
+        record_unconfigured_notification(
+            category,
+            related_ref,
+            f"{dedupe_prefix}:invalid-recipient",
+            subject,
+            stored_html_body if stored_html_body is not None else html_body,
+            stored_text_body if stored_text_body is not None else text_body,
+            str(exc),
+        )
+        return False
+    if not recipients:
+        record_unconfigured_notification(
+            category,
+            related_ref,
+            f"{dedupe_prefix}:no-recipient",
+            subject,
+            stored_html_body if stored_html_body is not None else html_body,
+            stored_text_body if stored_text_body is not None else text_body,
+        )
+        return False
+    results = [
+        deliver_logged_email(
+            settings,
+            recipient,
+            subject,
+            html_body,
+            text_body,
+            category,
+            related_ref,
+            recipient_dedupe_key(dedupe_prefix, recipient),
+            attachments,
+            stored_html_body=stored_html_body,
+            stored_text_body=stored_text_body,
+        )
+        for recipient in recipients
+    ]
+    return all(results)
+
+
+def branded_email(title, content_html, logo_url=""):
+    logo = (
+        f'<img src="{html.escape(logo_url, quote=True)}" '
+        'alt="Lisa Apartments" style="max-width:180px;max-height:70px">'
+        if logo_url
+        else '<strong style="font-size:20px">LISA APARTMENTS</strong>'
+    )
+    return (
+        '<!doctype html><html><body style="margin:0;background:#f8f0df;'
+        'font-family:Arial,sans-serif;color:#382416"><table role="presentation" '
+        'width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" '
+        'style="padding:24px"><table role="presentation" width="600" '
+        'style="max-width:100%;background:#fffdf8;border:1px solid #ebd9b8">'
+        f'<tr><td style="padding:24px 28px;border-bottom:1px solid #ebd9b8">'
+        f'{logo}</td></tr><tr><td style="padding:28px">'
+        f'<h1 style="font-family:Georgia,serif;font-size:26px">{html.escape(title)}</h1>'
+        f'{content_html}'
+        '<p style="margin-top:28px;color:#756b5e">Lisa Apartments &amp; BnB Tenwek'
+        '</p></td></tr></table></td></tr></table></body></html>'
+    )
+
+
+def email_paragraph(value):
+    return f"<p>{html.escape(str(value)).replace(chr(10), '<br>')}</p>"
+
+
+def email_logo_url():
+    connection = db()
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            "SELECT setting_value FROM site_settings "
+            "WHERE setting_key='logo_image_path'"
+        )
+        row = cursor.fetchone()
+    finally:
+        cursor.close()
+        connection.close()
+    image_path = row[0] if row else ""
+    if image_path.startswith("https://"):
+        return image_path
+    return ""
+
+
+def create_booking_action_tokens(cursor, booking_id):
+    expires_at = utc_now_naive() + timedelta(
+        hours=app.config["EMAIL_ACTION_TTL_HOURS"]
+    )
+    tokens = {}
+    for action in ("approve", "reject"):
+        token = secrets.token_urlsafe(32)
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        cursor.execute(
+            """INSERT INTO booking_action_tokens
+            (booking_id, action, token_hash, expires_at)
+            VALUES (%s,%s,%s,%s)""",
+            (booking_id, action, token_hash, expires_at),
+        )
+        tokens[action] = token
+    return tokens
+
+
+def booking_email_details(booking):
+    rows = (
+        ("Booking reference", booking["booking_reference"]),
+        ("Guest", booking["guest_name"]),
+        ("Email", booking.get("guest_email") or "Not provided"),
+        ("Telephone", booking["guest_phone"]),
+        ("Apartment", booking.get("apartment_name") or "Any available"),
+        ("Check-in", booking["check_in"]),
+        ("Check-out", booking["check_out"]),
+        ("Guests", booking["guests"]),
+        ("Booking value", (
+            f"KSh {Decimal(str(booking['booking_value'])):,.2f}"
+            if booking.get("booking_value") is not None
+            else "Not available"
+        )),
+        ("Status", booking.get("status", "Pending")),
+        ("Special requests", booking.get("notes") or "None"),
+        ("Submitted", booking.get("created_at") or "Not available"),
+    )
+    return (
+        "<table role=\"presentation\" cellspacing=\"0\" cellpadding=\"6\">"
+        + "".join(
+            "<tr><th align=\"left\">"
+            f"{html.escape(label)}</th><td>{html.escape(str(value))}</td></tr>"
+            for label, value in rows
+        )
+        + "</table>"
+    )
+
+
+def send_booking_received_email(settings, booking):
+    recipient = booking.get("guest_email")
+    if not recipient:
+        return
+    subject = f"Booking request received — {booking['booking_reference']}"
+    body = (
+        email_paragraph(f"Hello {booking['guest_name']},")
+        + email_paragraph(
+            "We received your stay request. It is pending review; our team "
+            "will contact you to confirm availability."
+        )
+        + booking_email_details(booking)
+    )
+    deliver_logged_email(
+        settings,
+        recipient,
+        subject,
+        branded_email("We received your request", body, email_logo_url()),
+        (
+            f"Hello {booking['guest_name']}, your request "
+            f"{booking['booking_reference']} is pending review. "
+            "Our team will contact you to confirm availability."
+        ),
+        "booking_received",
+        booking["booking_reference"],
+        recipient_dedupe_key(
+            f"booking:{booking['id']}:received",
+            recipient,
+        ),
+    )
+
+
+def booking_admin_message(booking, tokens):
+    dashboard_url = public_site_url("/admin#bookings")
+    stored_content = (
+        email_paragraph("A new accommodation request was submitted.")
+        + booking_email_details(booking)
+        + (
+            '<p><a href="'
+            + html.escape(dashboard_url, quote=True)
+            + '">Review this request in the admin dashboard</a></p>'
+        )
+    )
+    content = stored_content
+    if tokens:
+        approve_url = public_site_url(
+            url_for("booking_email_action", token=tokens["approve"])
+        )
+        reject_url = public_site_url(
+            url_for("booking_email_action", token=tokens["reject"])
+        )
+        content += (
+            '<p style="margin:24px 0">'
+            f'<a href="{html.escape(approve_url, quote=True)}" '
+            'style="display:inline-block;background:#2e6940;color:#fff;'
+            'padding:13px 18px;text-decoration:none;margin-right:8px">'
+            "APPROVE BOOKING</a>"
+            f'<a href="{html.escape(reject_url, quote=True)}" '
+            'style="display:inline-block;background:#8d463b;color:#fff;'
+            'padding:13px 18px;text-decoration:none">REJECT BOOKING</a>'
+            "</p>"
+            "<p>These links expire after 48 hours and require a confirmation "
+            "form; opening a link does not change the booking.</p>"
+        )
+    stored_text = (
+        f"New booking {booking['booking_reference']} from "
+        f"{booking['guest_name']} ({booking['guest_phone']}). "
+        f"Apartment: {booking.get('apartment_name') or 'Any available'}; "
+        f"{booking['check_in']} to {booking['check_out']}; "
+        f"{booking['guests']} guest(s).\nAdmin dashboard: {dashboard_url}"
+    )
+    text = stored_text
+    if tokens:
+        text += (
+            "\nApprove: "
+            + public_site_url(
+                url_for("booking_email_action", token=tokens["approve"])
+            )
+            + "\nReject: "
+            + public_site_url(
+                url_for("booking_email_action", token=tokens["reject"])
+            )
+        )
+    logo_url = email_logo_url()
+    return {
+        "subject": f"New booking request — {booking['booking_reference']}",
+        "html": branded_email("New booking request", content, logo_url),
+        "text": text,
+        "stored_html": branded_email("New booking request", stored_content, logo_url),
+        "stored_text": stored_text,
+    }
+
+
+def send_booking_admin_notification(settings, booking, tokens):
+    message = booking_admin_message(booking, tokens)
+    return send_to_admins(
+        settings,
+        message["subject"],
+        message["html"],
+        message["text"],
+        "booking_received_admin",
+        booking["booking_reference"],
+        f"booking:{booking['id']}:admin-notice",
+        stored_html_body=message["stored_html"],
+        stored_text_body=message["stored_text"],
+    )
+
+
+def notify_new_booking(settings, booking, tokens):
+    try:
+        send_booking_received_email(settings, booking)
+        if settings.get("notify_bookings") != "1":
+            return
+        send_booking_admin_notification(settings, booking, tokens)
+    except (MySQLConnectorError, RuntimeError, ValueError) as exc:
+        app.logger.exception(
+            "Could not prepare booking notification for %s: %s",
+            booking["booking_reference"],
+            exc,
+        )
+
+
+def notify_new_enquiry(settings, enquiry):
+    setting_key = (
+        "notify_inquiries"
+        if enquiry["category"] == "inquiry"
+        else "notify_contacts"
+    )
+    try:
+        recipient = enquiry.get("email")
+        if recipient:
+            subject = f"We received your message — {enquiry['subject'] or 'Lisa Apartments'}"
+            acknowledgement = (
+                email_paragraph(f"Hello {enquiry['name']},")
+                + email_paragraph(
+                    "Thank you for contacting Lisa Apartments. Your message has "
+                    "been received, and our team will get back to you."
+                )
+            )
+            deliver_logged_email(
+                settings,
+                recipient,
+                subject,
+                branded_email(
+                    "We received your message",
+                    acknowledgement,
+                    email_logo_url(),
+                ),
+                (
+                    f"Hello {enquiry['name']}, we received your message. "
+                    "Our team will get back to you."
+                ),
+                "contact_acknowledgement",
+                str(enquiry["id"]),
+                recipient_dedupe_key(
+                    f"enquiry:{enquiry['id']}:ack",
+                    recipient,
+                ),
+            )
+        if settings.get(setting_key) != "1":
+            return
+        view_url = public_site_url(url_for("admin_dashboard") + "#enquiries")
+        content = (
+            email_paragraph("A new website message was submitted.")
+            + email_paragraph(f"Name: {enquiry['name']}")
+            + email_paragraph(f"Email: {enquiry.get('email') or 'Not provided'}")
+            + email_paragraph(f"Phone: {enquiry['phone']}")
+            + email_paragraph(f"Subject: {enquiry.get('subject') or 'Not provided'}")
+            + email_paragraph(f"Type: {enquiry['category'].capitalize()}")
+            + email_paragraph(f"Submitted: {enquiry.get('created_at') or 'Not available'}")
+            + email_paragraph(f"Message: {enquiry['message']}")
+            + f'<p><a href="{html.escape(view_url, quote=True)}">'
+            "View this message in the admin dashboard</a></p>"
+        )
+        send_to_admins(
+            settings,
+            f"New {enquiry['category']} — Lisa Apartments",
+            branded_email("New guest message", content, email_logo_url()),
+            (
+                f"New {enquiry['category']} from {enquiry['name']} "
+                f"({enquiry['phone']}): {enquiry['message']}\n"
+                f"Admin: {view_url}"
+            ),
+            "inquiry",
+            str(enquiry["id"]),
+            f"enquiry:{enquiry['id']}:admin-notice",
+        )
+    except (MySQLConnectorError, RuntimeError, ValueError) as exc:
+        app.logger.exception(
+            "Could not prepare inquiry notification for id %s: %s",
+            enquiry["id"],
+            exc,
+        )
+
+
+def send_booking_status_email(settings, booking, status, reason=""):
+    recipient = booking.get("guest_email")
+    if not recipient:
+        return
+    subject = f"Booking {status.lower()} — {booking['booking_reference']}"
+    lead = {
+        "Approved": "Your Lisa Apartments stay request has been approved.",
+        "Confirmed": "Your Lisa Apartments stay request has been confirmed.",
+        "Rejected": "Unfortunately, we are unable to approve your booking.",
+        "Cancelled": "Your Lisa Apartments booking has been cancelled.",
+        "Completed": "Thank you for staying with Lisa Apartments.",
+    }.get(status, f"Your booking status is now {status}.")
+    content = (
+        email_paragraph(f"Hello {booking['guest_name']},")
+        + email_paragraph(lead)
+        + booking_email_details(booking)
+    )
+    text = f"Hello {booking['guest_name']},\n\n{lead}\n"
+    if status == "Rejected":
+        content += email_paragraph(f"Reason: {reason}")
+        text += f"\nReason: {reason}\n"
+    deliver_logged_email(
+        settings,
+        recipient,
+        subject,
+        branded_email(f"Booking {status.lower()}", content, email_logo_url()),
+        text,
+        f"booking_{status.lower()}",
+        booking["booking_reference"],
+        recipient_dedupe_key(
+            f"booking:{booking['id']}:{status.lower()}",
+            recipient,
+        ),
+    )
+
+
+def allowed_booking_transitions(status):
+    transitions = {
+        "Pending": ("Approved", "Confirmed", "Rejected", "Cancelled"),
+        "Confirmed": ("Cancelled", "Completed"),
+        "Approved": ("Cancelled", "Completed"),
+        "Rejected": (),
+        "Cancelled": (),
+        "Completed": (),
+    }
+    return transitions.get(status, ())
+
+
+def booking_status_options(status):
+    return (status,) + allowed_booking_transitions(status)
+
+
+def change_booking_status(
+    booking_id,
+    new_status,
+    reason="",
+    actor_type="admin",
+    actor_id=None,
+):
+    connection = db()
+    cursor = connection.cursor(dictionary=True)
+    try:
+        connection.start_transaction()
+        cursor.execute(
+            """SELECT bookings.*, apartments.name AS apartment_name
+            FROM bookings LEFT JOIN apartments
+              ON bookings.apartment_id=apartments.id
+            WHERE bookings.id=%s FOR UPDATE""",
+            (booking_id,),
+        )
+        booking = cursor.fetchone()
+        if booking is None:
+            raise LookupError("Booking was not found.")
+        previous_status = booking["status"]
+        if new_status == previous_status:
+            connection.rollback()
+            return None, None
+        if new_status not in allowed_booking_transitions(previous_status):
+            raise ValueError(
+                f"A booking cannot move from {previous_status} to {new_status}."
+            )
+        if new_status == "Rejected" and not reason.strip():
+            raise ValueError("A rejection reason is required.")
+        cursor.execute(
+            "UPDATE bookings SET status=%s WHERE id=%s AND status=%s",
+            (new_status, booking_id, previous_status),
+        )
+        if cursor.rowcount != 1:
+            raise ValueError("The booking changed before this update completed.")
+        cursor.execute(
+            """INSERT INTO booking_status_history
+            (booking_id, old_status, new_status, actor_type, actor_id, reason)
+            VALUES (%s,%s,%s,%s,%s,%s)""",
+            (
+                booking_id,
+                previous_status,
+                new_status,
+                actor_type,
+                actor_id,
+                reason.strip() or None,
+            ),
+        )
+        connection.commit()
+        booking["status"] = new_status
+        return booking, previous_status
+    except (MySQLConnectorError, ValueError, LookupError):
+        connection.rollback()
+        raise
+    finally:
+        cursor.close()
+        connection.close()
+
+
+def notify_booking_status_change(settings, booking, status, reason=""):
+    try:
+        send_booking_status_email(settings, booking, status, reason)
+        if settings.get("notify_bookings") != "1":
+            return
+        content = (
+            email_paragraph(
+                f"Booking {booking['booking_reference']} status changed to {status}."
+            )
+            + booking_email_details(booking)
+        )
+        if reason:
+            content += email_paragraph(f"Reason: {reason}")
+        send_to_admins(
+            settings,
+            f"Booking {status.lower()} — {booking['booking_reference']}",
+            branded_email(f"Booking {status.lower()}", content, email_logo_url()),
+            (
+                f"Booking {booking['booking_reference']} is now {status}. "
+                + (f"Reason: {reason}" if reason else "")
+            ),
+            "booking_status",
+            booking["booking_reference"],
+            f"booking:{booking['id']}:{status.lower()}:admin-notice",
+        )
+    except (MySQLConnectorError, RuntimeError, ValueError) as exc:
+        app.logger.exception(
+            "Could not prepare status notification for %s: %s",
+            booking["booking_reference"],
+            exc,
+        )
+
+
+def load_report_data(start, end):
+    start_utc = datetime.combine(
+        start,
+        datetime.min.time(),
+        REPORT_TIMEZONE,
+    ).astimezone(timezone.utc).replace(tzinfo=None)
+    end_utc = datetime.combine(
+        end + timedelta(days=1),
+        datetime.min.time(),
+        REPORT_TIMEZONE,
+    ).astimezone(timezone.utc).replace(tzinfo=None)
+    connection = db()
+    cursor = connection.cursor(dictionary=True)
+    try:
+        cursor.execute(
+            """SELECT b.id, b.booking_reference, b.guest_name, b.guest_email,
+            b.guest_phone, b.check_in, b.check_out, b.guests, b.status,
+            b.booking_value, b.created_at, a.name AS apartment_name
+            FROM bookings b LEFT JOIN apartments a ON a.id=b.apartment_id
+            WHERE b.created_at >= %s AND b.created_at < %s
+            ORDER BY b.created_at DESC, b.id DESC""",
+            (start_utc, end_utc),
+        )
+        bookings = cursor.fetchall()
+        cursor.execute(
+            """SELECT id, name, email, phone, subject, status, category, created_at
+            FROM enquiries WHERE created_at >= %s AND created_at < %s
+            ORDER BY created_at DESC, id DESC""",
+            (start_utc, end_utc),
+        )
+        enquiries = cursor.fetchall()
+        cursor.execute(
+            """SELECT check_in, check_out, status FROM bookings
+            WHERE status IN ('Approved','Confirmed','Completed')
+              AND check_in <= %s AND check_out >= %s""",
+            (end, start),
+        )
+        stay_bookings = cursor.fetchall()
+    finally:
+        cursor.close()
+        connection.close()
+    return build_report(bookings, enquiries, start, end, stay_bookings)
+
+
+def report_email_content(report):
+    body = (
+        email_paragraph(
+            f"Report period: {report['period_start']} through {report['period_end']}."
+        )
+        + email_paragraph(f"Total booking requests: {report['total_bookings']}")
+        + "".join(
+            email_paragraph(f"{status}: {count}")
+            for status, count in report["status_counts"].items()
+        )
+        + email_paragraph(
+            f"Booking value: KSh {report['booking_value']:,.2f}. "
+            "This is not money received."
+        )
+        + email_paragraph(
+            f"Approved/completed booking value: "
+            f"KSh {report['approved_booking_value']:,.2f}."
+        )
+        + email_paragraph(
+            "Actual payments received: not tracked because the website has no payment records."
+        )
+        + email_paragraph(f"Guest inquiries: {report['inquiry_total']}")
+        + email_paragraph(
+            f"New inquiries: {report['inquiry_new']}; "
+            f"responded: {report['inquiry_responded']}."
+        )
+        + email_paragraph(
+            f"Booked check-ins/check-outs: {report['check_ins']}/"
+            f"{report['check_outs']}; booked room nights: "
+            f"{report['occupied_room_nights']}."
+        )
+        + email_paragraph(
+            "Occupancy percentage is unavailable because total room inventory "
+            "is not recorded."
+        )
+    )
+    return body
+
+
+def report_attachments(report, prefix):
+    return (
+        (
+            f"{prefix}.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            create_xlsx(report),
+        ),
+        (f"{prefix}.pdf", "application/pdf", create_pdf(report)),
+    )
+
+
+def refresh_monthly_report_status(period_start, period_end):
+    period = period_start.strftime("%Y-%m")
+    connection = db()
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            """SELECT COUNT(*), SUM(status='Sent'), SUM(status='Pending Retry'),
+            SUM(status='Failed') FROM email_logs
+            WHERE category='monthly_report' AND related_ref=%s""",
+            (period,),
+        )
+        total, sent, pending_retry, failed = cursor.fetchone()
+        if total and sent == total:
+            status = "Sent"
+            last_error = None
+            completed_at = utc_now_naive()
+        elif pending_retry:
+            status = "Pending Retry"
+            last_error = "One or more monthly report deliveries are pending retry."
+            completed_at = None
+        else:
+            status = "Failed"
+            last_error = (
+                f"{failed or 0} monthly report delivery(s) failed."
+                if total
+                else "No report recipients were configured."
+            )
+            completed_at = None
+        cursor.execute(
+            """UPDATE monthly_report_runs SET status=%s, last_error=%s,
+            completed_at=%s WHERE period_start=%s AND period_end=%s""",
+            (status, last_error, completed_at, period_start, period_end),
+        )
+        connection.commit()
+        return status
+    finally:
+        cursor.close()
+        connection.close()
+
+
+def send_monthly_report(period_start, period_end, force=False):
+    settings = load_email_settings()
+    if settings.get("monthly_reports") != "1" and not force:
+        return False
+    period = period_start.strftime("%Y-%m")
+    connection = db()
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            """INSERT IGNORE INTO monthly_report_runs
+            (period_start, period_end, status, started_at)
+            VALUES (%s,%s,'Pending',%s)""",
+            (period_start, period_end, utc_now_naive()),
+        )
+        cursor.execute(
+            """SELECT status FROM monthly_report_runs
+            WHERE period_start=%s AND period_end=%s FOR UPDATE""",
+            (period_start, period_end),
+        )
+        run = cursor.fetchone()
+        connection.commit()
+    finally:
+        cursor.close()
+        connection.close()
+    if run and run[0] in ("Sent", "Pending Retry", "Failed"):
+        return run[0] == "Sent"
+
+    report = load_report_data(period_start, period_end)
+    body = report_email_content(report)
+    try:
+        success = send_to_admins(
+            settings,
+            f"Lisa Apartments monthly report — {period}",
+            branded_email(
+                f"Monthly report — {period}",
+                body,
+                email_logo_url(),
+            ),
+            (
+                f"Lisa Apartments monthly report for {period_start} to "
+                f"{period_end}. Booking value: KSh "
+                f"{report['booking_value']:,.2f}; actual payments are not tracked."
+            ),
+            "monthly_report",
+            period,
+            f"monthly-report:{period}",
+            report_attachments(report, f"lisa-apartments-report-{period}"),
+        )
+    except (MySQLConnectorError, RuntimeError, ValueError) as exc:
+        app.logger.exception("Could not send monthly report %s: %s", period, exc)
+        success = False
+    status = refresh_monthly_report_status(period_start, period_end)
+    return success and status == "Sent"
+
+
+def retry_email_delivery(email_log_id, force=False):
+    connection = db()
+    cursor = connection.cursor(dictionary=True)
+    try:
+        cursor.execute(
+            """SELECT recipient, category, related_ref, subject, html_body,
+            text_body, dedupe_key, status FROM email_logs WHERE id=%s""",
+            (email_log_id,),
+        )
+        entry = cursor.fetchone()
+    finally:
+        cursor.close()
+        connection.close()
+    if entry is None:
+        raise LookupError("Email log entry was not found.")
+    if entry["status"] == "Sent":
+        return True
+    if entry["category"] == "monthly_report":
+        period_start = date.fromisoformat(f"{entry['related_ref']}-01")
+        last_day = monthrange(period_start.year, period_start.month)[1]
+        period_end = period_start.replace(day=last_day)
+        report = load_report_data(period_start, period_end)
+        attachments = report_attachments(
+            report,
+            f"lisa-apartments-report-{entry['related_ref']}",
+        )
+    elif entry["category"] == "manual_report":
+        period_start_text, period_end_text = entry["related_ref"].split(":", 1)
+        period_start = date.fromisoformat(period_start_text)
+        period_end = date.fromisoformat(period_end_text)
+        report = load_report_data(period_start, period_end)
+        attachments = report_attachments(
+            report,
+            f"lisa-apartments-report-{period_start}-{period_end}",
+        )
+    else:
+        attachments = ()
+    settings = load_email_settings()
+    success = deliver_logged_email(
+        settings,
+        entry["recipient"],
+        entry["subject"],
+        entry["html_body"],
+        entry["text_body"],
+        entry["category"],
+        entry["related_ref"],
+        entry["dedupe_key"],
+        attachments,
+        force=force,
+    )
+    if entry["category"] == "monthly_report":
+        refresh_monthly_report_status(period_start, period_end)
+    return success
+
+
+def retry_pending_email_deliveries(limit=50):
+    connection = db()
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            """SELECT id FROM email_logs
+            WHERE status='Pending Retry' AND next_attempt_at <= %s
+            ORDER BY next_attempt_at, id LIMIT %s""",
+            (utc_now_naive(), limit),
+        )
+        log_ids = [row[0] for row in cursor.fetchall()]
+    finally:
+        cursor.close()
+        connection.close()
+    for email_log_id in log_ids:
+        try:
+            retry_email_delivery(email_log_id)
+        except (MySQLConnectorError, LookupError, RuntimeError, ValueError) as exc:
+            app.logger.exception(
+                "Could not retry email delivery %s: %s",
+                email_log_id,
+                exc,
+            )
+    return len(log_ids)
+
+
+def previous_month_period(now=None):
+    now = now or datetime.now(REPORT_TIMEZONE)
+    first_this_month = now.date().replace(day=1)
+    last_previous_month = first_this_month - timedelta(days=1)
+    return (
+        last_previous_month.replace(day=1),
+        last_previous_month,
+    )
+
+
+def run_scheduled_tasks(now=None):
+    now = now or datetime.now(REPORT_TIMEZONE)
+    retried = retry_pending_email_deliveries()
+    archived = archive_expired_logs(now)
+    if any(archived.values()):
+        record_system_log(
+            "Background task",
+            "expired_logs_archived",
+            "Archived expired system and audit log records.",
+            related_ref=json.dumps(archived, sort_keys=True),
+        )
+    monthly_sent = False
+    if now.day == 1 and now.hour == 8:
+        period_start, period_end = previous_month_period(now)
+        monthly_sent = send_monthly_report(period_start, period_end)
+    return {
+        "retried": retried,
+        "monthly_sent": monthly_sent,
+        "archived": archived,
+    }
 
 
 def cloudinary_config():
@@ -207,6 +1505,9 @@ def csrf_token():
 
 @app.before_request
 def protect_post_requests():
+    request.correlation_id = uuid.uuid4().hex
+    if request.path == "/api/ai/chat":
+        return None
     if request.method == "POST":
         expected = session.get("_csrf_token", "")
         submitted = request.form.get("csrf_token", "")
@@ -232,7 +1533,10 @@ def admin_required(fn):
         conn = db()
         cur = conn.cursor(dictionary=True)
         try:
-            cur.execute("SELECT id, username FROM admins WHERE id=%s", (admin_id,))
+            cur.execute(
+                "SELECT id, username, role FROM admins WHERE id=%s",
+                (admin_id,),
+            )
             admin = cur.fetchone()
         finally:
             cur.close()
@@ -240,10 +1544,21 @@ def admin_required(fn):
         if admin is None:
             session.clear()
             return redirect(url_for("admin_login"))
+        role = admin.get("role") or "super_admin"
+        if role not in ADMIN_ROLES:
+            abort(403)
+        endpoint = request.endpoint or ""
+        if not role_can_access(role, endpoint):
+            abort(403)
         session["admin_username"] = admin["username"]
+        session["admin_role"] = role
         return fn(*args, **kwargs)
 
     return wrapper
+
+
+def role_can_access(role, endpoint):
+    return role == "super_admin" or endpoint in ROLE_ENDPOINTS.get(role, set())
 
 
 @app.context_processor
@@ -838,7 +2153,7 @@ def availability():
             cur.execute(
                 """SELECT id FROM bookings
                 WHERE apartment_id=%s
-                  AND status IN ('Pending','Confirmed')
+                  AND status IN ('Pending','Confirmed','Approved')
                   AND check_in < %s AND check_out > %s
                 LIMIT 1""",
                 (apartment["id"], end, start),
@@ -915,9 +2230,10 @@ def book():
         conn = db()
         cur = conn.cursor()
         try:
+            selected = None
             if apartment_id is not None:
                 cur.execute(
-                    "SELECT id, capacity FROM apartments "
+                    "SELECT id, name, capacity, price_per_night FROM apartments "
                     "WHERE id=%s AND is_active=1",
                     (apartment_id,),
                 )
@@ -925,16 +2241,16 @@ def book():
                 if selected is None:
                     flash("Please choose an available apartment or select any option.", "error")
                     return render_template("book.html", apartments=apartments)
-                if guests > selected[1]:
+                if guests > selected[2]:
                     flash(
-                        f"This apartment accommodates up to {selected[1]} guests.",
+                        f"This apartment accommodates up to {selected[2]} guests.",
                         "error",
                     )
                     return render_template("book.html", apartments=apartments)
                 cur.execute(
                     """SELECT id FROM bookings
                     WHERE apartment_id=%s
-                      AND status IN ('Pending','Confirmed')
+                      AND status IN ('Pending','Confirmed','Approved')
                       AND check_in < %s AND check_out > %s
                     LIMIT 1""",
                     (apartment_id, end, start),
@@ -947,11 +2263,16 @@ def book():
                     )
                     return render_template("book.html", apartments=apartments)
             booking_reference = f"LISA-{uuid.uuid4().hex[:8].upper()}"
+            booking_value = (
+                Decimal(str(selected[3])) * Decimal((end - start).days)
+                if selected
+                else None
+            )
             cur.execute(
                 """INSERT INTO bookings
                 (booking_reference, guest_name, guest_phone, guest_email, apartment_id, check_in, check_in_time,
-                check_out, check_out_time, guests, notes, status)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'Pending')""",
+                check_out, check_out_time, guests, notes, booking_value, status)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'Pending')""",
                 (
                     booking_reference,
                     name,
@@ -964,12 +2285,50 @@ def book():
                     check_out_time,
                     guests,
                     notes or None,
+                    booking_value,
                 ),
             )
+            booking_id = cur.lastrowid
+            cur.execute(
+                """INSERT INTO booking_status_history
+                (booking_id, old_status, new_status, actor_type)
+                VALUES (%s,NULL,'Pending','guest')""",
+                (booking_id,),
+            )
+            email_settings = load_email_settings(conn)
+            admin_tokens = {}
+            if email_settings.get("notify_bookings") == "1":
+                try:
+                    if admin_notification_recipients(email_settings):
+                        admin_tokens = create_booking_action_tokens(
+                            cur,
+                            booking_id,
+                        )
+                except ValueError as exc:
+                    app.logger.warning(
+                        "Booking notification recipients are invalid: %s",
+                        exc,
+                    )
             conn.commit()
         finally:
             cur.close()
             conn.close()
+        booking_details = {
+            "id": booking_id,
+            "booking_reference": booking_reference,
+            "guest_name": name,
+            "guest_phone": phone_number,
+            "guest_email": email_address or None,
+            "apartment_name": selected[1] if selected else None,
+            "check_in": start,
+            "check_out": end,
+            "guests": guests,
+            "notes": notes or None,
+            "booking_value": booking_value,
+            "status": "Pending",
+            "created_at": datetime.now(REPORT_TIMEZONE),
+        }
+        notify_new_booking(email_settings, booking_details, admin_tokens)
         flash(
             f"Request {booking_reference} received. Our team will contact you to confirm availability.",
             "success",
@@ -984,24 +2343,197 @@ def contact():
     if request.method == "POST":
         name = request.form.get("name", "").strip()
         phone_number = request.form.get("phone", "").strip()
+        email_address = request.form.get("email", "").strip()
+        subject = request.form.get("subject", "").strip()
+        category = request.form.get("category", "contact")
         message = request.form.get("message", "").strip()
-        if not name or not phone_number or not message:
+        if (
+            not name
+            or not phone_number
+            or not message
+            or len(name) > 150
+            or len(phone_number) > 40
+            or len(email_address) > 254
+            or len(subject) > 255
+            or (email_address and not valid_email(email_address))
+            or category not in ("contact", "inquiry")
+        ):
             flash("Please complete all contact fields.", "error")
         else:
             conn = db()
             cur = conn.cursor()
             try:
                 cur.execute(
-                    "INSERT INTO enquiries (name, phone, message) VALUES (%s,%s,%s)",
-                    (name, phone_number, message),
+                    """INSERT INTO enquiries
+                    (name, phone, email, subject, category, message, status)
+                    VALUES (%s,%s,%s,%s,%s,%s,'New')""",
+                    (
+                        name,
+                        phone_number,
+                        email_address or None,
+                        subject or None,
+                        category,
+                        message,
+                    ),
                 )
+                enquiry_id = cur.lastrowid
+                email_settings = load_email_settings(conn)
                 conn.commit()
             finally:
                 cur.close()
                 conn.close()
+            notify_new_enquiry(
+                email_settings,
+                {
+                    "id": enquiry_id,
+                    "name": name,
+                    "phone": phone_number,
+                    "email": email_address or None,
+                    "subject": subject,
+                    "category": category,
+                    "message": message,
+                    "created_at": datetime.now(REPORT_TIMEZONE),
+                },
+            )
             flash("Thank you. Your message has been sent to our team.", "success")
             return redirect(url_for("contact"))
     return render_template("contact.html")
+
+
+@app.route("/booking-action/<token>", methods=["GET", "POST"])
+def booking_email_action(token):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{40,60}", token):
+        abort(404)
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    if request.method == "GET":
+        connection = db()
+        cursor = connection.cursor(dictionary=True)
+        try:
+            cursor.execute(
+                """SELECT t.action, t.expires_at, t.consumed_at,
+                b.id, b.booking_reference, b.guest_name, b.guest_phone,
+                b.guest_email, b.check_in, b.check_out, b.guests, b.status,
+                a.name AS apartment_name
+                FROM booking_action_tokens t
+                JOIN bookings b ON b.id=t.booking_id
+                LEFT JOIN apartments a ON a.id=b.apartment_id
+                WHERE t.token_hash=%s""",
+                (token_hash,),
+            )
+            action = cursor.fetchone()
+        finally:
+            cursor.close()
+            connection.close()
+        is_valid = bool(
+            action
+            and action["consumed_at"] is None
+            and action["expires_at"] > utc_now_naive()
+            and action["status"] == "Pending"
+        )
+        return (
+            render_template(
+                "booking_email_action.html",
+                action=action if is_valid else None,
+                token=token,
+            ),
+            200 if is_valid else 410,
+        )
+
+    reason = request.form.get("reason", "").strip()
+    if len(reason) > 2000:
+        flash("Keep the rejection reason under 2,000 characters.", "error")
+        return redirect(url_for("booking_email_action", token=token))
+
+    connection = db()
+    cursor = connection.cursor(dictionary=True)
+    booking = None
+    status = None
+    try:
+        connection.start_transaction()
+        cursor.execute(
+            """SELECT id, booking_id FROM booking_action_tokens
+            WHERE token_hash=%s""",
+            (token_hash,),
+        )
+        token_reference = cursor.fetchone()
+        if token_reference is None:
+            connection.rollback()
+            return render_template("booking_email_action_result.html", success=False), 410
+
+        cursor.execute(
+            """SELECT b.*, a.name AS apartment_name
+            FROM bookings b LEFT JOIN apartments a ON a.id=b.apartment_id
+            WHERE b.id=%s FOR UPDATE""",
+            (token_reference["booking_id"],),
+        )
+        booking = cursor.fetchone()
+        if booking is None:
+            connection.rollback()
+            return render_template("booking_email_action_result.html", success=False), 410
+        cursor.execute(
+            """SELECT id, booking_id, action, expires_at, consumed_at
+            FROM booking_action_tokens WHERE id=%s FOR UPDATE""",
+            (token_reference["id"],),
+        )
+        token_record = cursor.fetchone()
+        if (
+            token_record is None
+            or token_record["consumed_at"] is not None
+            or token_record["expires_at"] <= utc_now_naive()
+            or token_record["booking_id"] != booking["id"]
+            or booking["status"] != "Pending"
+        ):
+            connection.rollback()
+            return render_template("booking_email_action_result.html", success=False), 410
+        if token_record["action"] == "reject" and not reason:
+            connection.rollback()
+            flash("Enter a reason before rejecting this booking.", "error")
+            return redirect(url_for("booking_email_action", token=token))
+
+        status = "Approved" if token_record["action"] == "approve" else "Rejected"
+        cursor.execute(
+            "UPDATE bookings SET status=%s WHERE id=%s AND status='Pending'",
+            (status, booking["id"]),
+        )
+        if cursor.rowcount != 1:
+            connection.rollback()
+            return render_template("booking_email_action_result.html", success=False), 409
+        cursor.execute(
+            """INSERT INTO booking_status_history
+            (booking_id, old_status, new_status, actor_type, reason)
+            VALUES (%s,'Pending',%s,'email_action',%s)""",
+            (booking["id"], status, reason or None),
+        )
+        cursor.execute(
+            """UPDATE booking_action_tokens SET consumed_at=%s
+            WHERE booking_id=%s AND consumed_at IS NULL""",
+            (utc_now_naive(), booking["id"]),
+        )
+        connection.commit()
+        booking["status"] = status
+    except MySQLConnectorError:
+        connection.rollback()
+        raise
+    finally:
+        cursor.close()
+        connection.close()
+
+    try:
+        notify_booking_status_change(load_email_settings(), booking, status, reason)
+    except MySQLConnectorError as exc:
+        app.logger.exception(
+            "Booking %s changed to %s but notification setup failed: %s",
+            booking["booking_reference"],
+            status,
+            exc,
+        )
+    return render_template(
+        "booking_email_action_result.html",
+        success=True,
+        status=status,
+        booking_reference=booking["booking_reference"],
+    )
 
 
 @app.route("/admin/login", methods=["GET", "POST"])
@@ -1013,7 +2545,7 @@ def admin_login():
         cur = conn.cursor(dictionary=True)
         try:
             cur.execute(
-                "SELECT id, username, password_hash FROM admins WHERE username=%s",
+                "SELECT id, username, password_hash, role FROM admins WHERE username=%s",
                 (username,),
             )
             admin = cur.fetchone()
@@ -1024,7 +2556,16 @@ def admin_login():
             session.clear()
             session["admin_id"] = admin["id"]
             session["admin_username"] = admin["username"]
+            session["admin_role"] = admin.get("role") or "super_admin"
+            record_audit("Admin login", "authentication", affected_record=username)
+            record_system_log("Authentication", "admin_login",
+                              f"Administrator {username} signed in.")
             return redirect(url_for("admin_dashboard"))
+        record_audit("Failed admin login", "authentication",
+                     affected_record=username, success=False)
+        record_system_log("Authentication", "failed_admin_login",
+                          f"Failed login attempt for {username}.",
+                          level="WARNING", success=False)
         flash("Invalid username or password.", "error")
     return render_template("admin_login.html")
 
@@ -1032,13 +2573,720 @@ def admin_login():
 @app.route("/admin/logout", methods=["POST"])
 @admin_required
 def admin_logout():
+    record_audit("Admin logout", "authentication")
+    record_system_log("Authentication", "admin_logout", "Administrator signed out.")
     session.clear()
     return redirect(url_for("admin_login"))
+
+
+def load_ai_settings(connection=None):
+    owns_connection = connection is None
+    connection = connection or db()
+    cursor = connection.cursor(dictionary=True)
+    try:
+        cursor.execute("SELECT setting_key, setting_value FROM site_settings")
+        stored = {row["setting_key"]: row["setting_value"] for row in cursor.fetchall()}
+        values = AI_DEFAULT_SETTINGS.copy()
+        values.update({key: stored[key] for key in AI_DEFAULT_SETTINGS if key in stored})
+        return values
+    finally:
+        cursor.close()
+        if owns_connection:
+            connection.close()
+
+
+def call_configured_ai(settings, message, apartments, faqs):
+    api_key = os.getenv("AI_API_KEY", "").strip()
+    if not api_key:
+        return None
+    provider = settings["ai_provider"].strip().lower()
+    if provider in {"openai", "openai api"}:
+        base_url = "https://api.openai.com/v1"
+    elif provider in {"openai-compatible", "openai compatible"}:
+        base_url = os.getenv("AI_BASE_URL", "").strip().rstrip("/")
+        if not base_url.startswith("https://"):
+            return None
+    else:
+        return None
+    model = settings["ai_model"].strip() or os.getenv("AI_MODEL", "").strip()
+    if not model:
+        return None
+    approved_apartments = [
+        {
+            "name": item["name"],
+            "price_per_night": str(item["price_per_night"]),
+            "capacity": item["capacity"],
+            "amenities": item["amenities"] or "",
+        }
+        for item in apartments
+    ]
+    system_prompt = (
+        "You are Lisa Apartments' customer assistant. Use only the approved data below. "
+        "Do not invent availability, prices, amenities, policies, confirmations or payments. "
+        "If exact dates or data are missing, say so and direct the customer to the booking form "
+        "or contact team. Return a concise, polite answer.\n"
+        f"Business: {settings['ai_business_description']}\n"
+        f"Policies: {settings['ai_policies']}\n"
+        f"Apartments: {json.dumps(approved_apartments, ensure_ascii=False)}\n"
+        f"FAQs: {json.dumps(faqs, ensure_ascii=False)}"
+    )
+    payload = json.dumps({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": message},
+        ],
+        "temperature": 0.2,
+        "max_tokens": 350,
+    }).encode("utf-8")
+    request_object = urllib.request.Request(
+        base_url + "/chat/completions",
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request_object, timeout=12) as response:
+            data = json.loads(response.read().decode("utf-8"))
+        return data["choices"][0]["message"]["content"].strip()
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError,
+            json.JSONDecodeError, KeyError, IndexError) as exc:
+        raise RuntimeError("The configured AI provider request failed.") from exc
+
+
+@app.route("/api/ai/chat", methods=["POST"])
+def ai_chat():
+    now = time.time()
+    ip = safe_client_ip()
+    window = _AI_RATE_WINDOW.setdefault(ip, [])
+    window[:] = [timestamp for timestamp in window if now - timestamp < 60]
+    if len(window) >= 20:
+        return jsonify({"ok": False, "error": "Too many messages. Please wait a moment."}), 429
+    window.append(now)
+
+    payload = request.get_json(silent=True) or {}
+    message = str(payload.get("message", "")).strip()[:600]
+    if not message:
+        return jsonify({"ok": False, "error": "Enter a message."}), 400
+
+    settings = load_ai_settings()
+    if settings["ai_enabled"] != "1":
+        return jsonify({
+            "ok": True,
+            "reply": "The AI assistant is currently unavailable. You can use our booking or contact form and our team will help.",
+            "actions": [{"label": "Contact Our Team", "url": url_for("contact")}],
+        })
+
+    conn = db()
+    cur = conn.cursor(dictionary=True)
+    conversation = None
+    try:
+        conversation_uuid = str(payload.get("conversation_id", "")).strip()
+        if conversation_uuid:
+            cur.execute(
+                "SELECT id, conversation_uuid FROM ai_conversations "
+                "WHERE conversation_uuid=%s",
+                (conversation_uuid,),
+            )
+            conversation = cur.fetchone()
+        if conversation is None:
+            conversation_uuid = str(uuid.uuid4())
+            cur.execute(
+                """INSERT INTO ai_conversations
+                (conversation_uuid, ip_address) VALUES (%s,%s)""",
+                (conversation_uuid, ip),
+            )
+            conversation_id = cur.lastrowid
+            conn.commit()
+        else:
+            conversation_id = conversation["id"]
+            conversation_uuid = conversation["conversation_uuid"]
+
+        cur.execute(
+            "INSERT INTO ai_messages (conversation_id, role, message) VALUES (%s,'customer',%s)",
+            (conversation_id, redacted_text(message)),
+        )
+
+        cur.execute(
+            "SELECT id, name, description, price_per_night, capacity, amenities "
+            "FROM apartments WHERE is_active=1 ORDER BY name"
+        )
+        apartments = cur.fetchall()
+        cur.execute(
+            "SELECT question, answer FROM faqs "
+            "WHERE is_active=1 ORDER BY sort_order, id"
+        )
+        faqs = cur.fetchall()
+
+        if any(word in message.lower() for word in ("human", "person", "team", "contact", "escalate")):
+            cur.execute(
+                "UPDATE ai_conversations SET escalated=1, updated_at=CURRENT_TIMESTAMP "
+                "WHERE id=%s",
+                (conversation_id,),
+            )
+            escalated = True
+        else:
+            escalated = False
+
+        lower = message.lower()
+        if "submit inquiry" in lower or ("inquiry" in lower and any(
+            key in payload for key in ("name", "phone", "email")
+        )):
+            name = str(payload.get("name", "")).strip()[:150]
+            phone = str(payload.get("phone", "")).strip()[:40]
+            email = str(payload.get("email", "")).strip()[:254]
+            details = str(payload.get("details", message)).strip()[:4000]
+            if name and phone:
+                cur.execute(
+                    """INSERT INTO enquiries
+                    (name, phone, email, subject, message, category, status)
+                    VALUES (%s,%s,%s,%s,%s,'inquiry','New')""",
+                    (name, phone, email or None, "AI assistant inquiry", details),
+                )
+                enquiry_id = cur.lastrowid
+                cur.execute(
+                    "UPDATE ai_conversations SET inquiry_submitted=1, escalated=1 "
+                    "WHERE id=%s",
+                    (conversation_id,),
+                )
+                conn.commit()
+                reply = "I have sent your inquiry to the team. Please keep the inquiry form open in case the team needs to confirm details."
+                record_audit(
+                    "AI inquiry submitted",
+                    "inquiries",
+                    affected_record=f"Inquiry #{enquiry_id}",
+                    reference_id=str(enquiry_id),
+                    success=True,
+                )
+            else:
+                reply = "I can help submit an inquiry. Please provide your name and phone number, then use the contact form if you prefer."
+        elif "available" in lower or "recommend" in lower or "apartment" in lower:
+            lines = []
+            for apartment in apartments[:8]:
+                price = float(apartment["price_per_night"] or 0)
+                lines.append(
+                    f"{apartment['name']} - KSh {price:,.0f} per night, "
+                    f"up to {apartment['capacity']} guests"
+                )
+            reply = (
+                "Here are our current active listings:\n"
+                + ("\n".join(lines) if lines else "No active listings are currently published.")
+                + "\n\nRates and availability must be confirmed for your exact dates."
+            )
+        elif "book" in lower or "reserve" in lower or "stay" in lower:
+            reply = (
+                "To prepare a stay request, choose an apartment and exact check-in/check-out dates. "
+                "The booking form applies the same availability check used on this website."
+            )
+            cur.execute(
+                "UPDATE ai_conversations SET booking_started=1 WHERE id=%s",
+                (conversation_id,),
+            )
+        elif escalated:
+            reply = (
+                "I can connect you with our team. "
+                "Please send the best phone number and your preferred dates."
+            )
+        else:
+            matched = next(
+                (
+                    faq
+                    for faq in faqs
+                    if any(word in lower for word in re.findall(r"[a-zA-Z]{4,}", faq["question"].lower()))
+                ),
+                None,
+            )
+            if matched:
+                reply = matched["answer"]
+            elif settings["ai_policies"]:
+                reply = settings["ai_policies"][:1500]
+            else:
+                provider_reply = call_configured_ai(
+                    settings,
+                    message,
+                    apartments,
+                    faqs,
+                )
+                reply = provider_reply or (
+                    "I do not have a confirmed answer for that yet. "
+                    "Our team can help—please use the contact or inquiry form."
+                )
+
+        actions = [{"label": "View Available Apartments", "url": url_for("apartments_page")},
+                   {"label": "Request a Stay", "url": url_for("book")},
+                   {"label": "Contact Our Team", "url": url_for("contact")}]
+        cur.execute(
+            "INSERT INTO ai_messages (conversation_id, role, message) VALUES (%s,'assistant',%s)",
+            (conversation_id, reply),
+        )
+        cur.execute(
+            "UPDATE ai_conversations SET updated_at=CURRENT_TIMESTAMP, "
+            "status='active' WHERE id=%s",
+            (conversation_id,),
+        )
+        conn.commit()
+        record_system_log(
+            "AI assistant",
+            "assistant_response",
+            f"Responded to a customer message using {settings['ai_provider']}.",
+            success=True,
+        )
+        return jsonify({
+            "ok": True,
+            "conversation_id": conversation_uuid,
+            "reply": reply,
+            "actions": actions,
+        })
+    except Exception as exc:
+        conn.rollback()
+        record_system_log(
+            "AI assistant", "assistant_error",
+            "The AI assistant request failed.",
+            level="ERROR", success=False, error_details=str(exc),
+        )
+        return jsonify({
+            "ok": False,
+            "error": "The assistant is temporarily unavailable. Please use the booking or contact form.",
+        }), 503
+    finally:
+        cur.close()
+        conn.close()
+
+
+@app.route("/admin/system-logs")
+@admin_required
+def admin_system_logs():
+    category = request.args.get("category", "").strip()
+    level = request.args.get("level", "").strip().upper()
+    search = request.args.get("q", "").strip()
+    try:
+        page = max(1, int(request.args.get("page", "1")))
+    except ValueError:
+        page = 1
+    limit = 50
+    offset = (page - 1) * limit
+    where = []
+    params = []
+    if category:
+        where.append("category=%s")
+        params.append(category)
+    if level:
+        where.append("level=%s")
+        params.append(level)
+    if search:
+        where.append("(event LIKE %s OR description LIKE %s OR related_ref LIKE %s)")
+        params.extend([f"%{search}%"] * 3)
+    where_sql = ("WHERE " + " AND ".join(where)) if where else ""
+    conn = db()
+    cur = conn.cursor(dictionary=True)
+    try:
+        cur.execute(
+            f"SELECT COUNT(*) AS total FROM system_logs {where_sql}",
+            tuple(params),
+        )
+        total = cur.fetchone()["total"]
+        cur.execute(
+            f"""SELECT * FROM system_logs {where_sql}
+            ORDER BY created_at DESC, id DESC LIMIT %s OFFSET %s""",
+            tuple(params) + (limit, offset),
+        )
+        logs = cur.fetchall()
+    finally:
+        cur.close()
+        conn.close()
+    return render_template(
+        "admin_system_logs.html",
+        logs=logs,
+        total=total,
+        page=page,
+        pages=max(1, math.ceil(total / limit)),
+        category=category,
+        level=level,
+        search=search,
+    )
+
+
+def export_logs_xlsx(rows, columns, filename, sheet_title):
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = sheet_title
+    sheet.append(columns)
+    for row in rows:
+        values = []
+        for column in columns:
+            value = row.get(column)
+            if isinstance(value, Decimal):
+                value = float(value)
+            if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
+                value = "'" + value
+            values.append(value)
+        sheet.append(values)
+    sheet.freeze_panes = "A2"
+    sheet.auto_filter.ref = sheet.dimensions
+    for cell in sheet[1]:
+        font = copy(cell.font)
+        font.bold = True
+        cell.font = font
+    for column_cells in sheet.columns:
+        width = min(
+            60,
+            max(12, max(len(str(cell.value or "")) for cell in column_cells) + 2),
+        )
+        sheet.column_dimensions[column_cells[0].column_letter].width = width
+    output = io.BytesIO()
+    workbook.save(output)
+    return Response(
+        output.getvalue(),
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
+
+
+@app.route("/admin/system-logs/export.csv")
+@admin_required
+def export_system_logs_csv():
+    conn = db()
+    cur = conn.cursor(dictionary=True)
+    try:
+        cur.execute(
+            """SELECT log_uuid, created_at, level, category, event, description,
+            admin_username, related_ref, ip_address, correlation_id,
+            success_status, error_details
+            FROM system_logs ORDER BY created_at DESC LIMIT 10000"""
+        )
+        rows = cur.fetchall()
+    finally:
+        cur.close()
+        conn.close()
+    record_audit("Exported system logs", "system_logs", affected_record="CSV")
+    output = io.StringIO()
+    writer = csv.DictWriter(output, fieldnames=rows[0].keys() if rows else [
+        "log_uuid", "created_at", "level", "category", "event", "description",
+        "admin_username", "related_ref", "ip_address", "correlation_id",
+        "success_status", "error_details",
+    ])
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({
+            key: ("'" + value if isinstance(value, str)
+                 and value.lstrip().startswith(("=", "+", "-", "@")) else value)
+            for key, value in row.items()
+        })
+    return Response(
+        output.getvalue(),
+        mimetype="text/csv",
+        headers={"Content-Disposition": "attachment; filename=system_logs.csv"},
+    )
+
+
+@app.route("/admin/system-logs/export.xlsx")
+@admin_required
+def export_system_logs_xlsx():
+    columns = [
+        "log_uuid", "created_at", "level", "category", "event", "description",
+        "admin_username", "related_ref", "ip_address", "correlation_id",
+        "success_status", "error_details",
+    ]
+    conn = db()
+    cur = conn.cursor(dictionary=True)
+    try:
+        cur.execute(
+            f"SELECT {','.join(columns)} FROM system_logs "
+            "ORDER BY created_at DESC LIMIT 10000"
+        )
+        rows = cur.fetchall()
+    finally:
+        cur.close()
+        conn.close()
+    record_audit("Exported system logs", "system_logs", affected_record="XLSX")
+    return export_logs_xlsx(rows, columns, "system_logs.xlsx", "System Logs")
+
+
+@app.route("/admin/audit-logs")
+@admin_required
+def admin_audit_logs():
+    conn = db()
+    cur = conn.cursor(dictionary=True)
+    try:
+        cur.execute(
+            """SELECT * FROM audit_logs
+            ORDER BY created_at DESC, id DESC LIMIT 500"""
+        )
+        logs = cur.fetchall()
+    finally:
+        cur.close()
+        conn.close()
+    record_audit("Viewed audit logs", "audit_logs")
+    return render_template("admin_audit_logs.html", logs=logs)
+
+
+@app.route("/admin/audit-logs/export.csv")
+@admin_required
+def export_audit_logs_csv():
+    conn = db()
+    cur = conn.cursor(dictionary=True)
+    try:
+        cur.execute(
+            """SELECT * FROM audit_logs
+            ORDER BY created_at DESC LIMIT 10000"""
+        )
+        rows = cur.fetchall()
+    finally:
+        cur.close()
+        conn.close()
+    record_audit("Exported audit logs", "audit_logs", affected_record="CSV")
+    output = io.StringIO()
+    fieldnames = rows[0].keys() if rows else ["id", "created_at", "actor_name", "action"]
+    writer = csv.DictWriter(output, fieldnames=fieldnames)
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({
+            key: ("'" + value if isinstance(value, str)
+                 and value.lstrip().startswith(("=", "+", "-", "@")) else value)
+            for key, value in row.items()
+        })
+    return Response(
+        output.getvalue(),
+        mimetype="text/csv",
+        headers={"Content-Disposition": "attachment; filename=audit_logs.csv"},
+    )
+
+
+@app.route("/admin/audit-logs/export.xlsx")
+@admin_required
+def export_audit_logs_xlsx():
+    columns = [
+        "id", "created_at", "actor_type", "actor_id", "actor_name", "action",
+        "affected_module", "affected_record", "previous_value", "new_value",
+        "ip_address", "correlation_id", "success_status", "reference_id",
+    ]
+    conn = db()
+    cur = conn.cursor(dictionary=True)
+    try:
+        cur.execute(
+            f"SELECT {','.join(columns)} FROM audit_logs "
+            "ORDER BY created_at DESC LIMIT 10000"
+        )
+        rows = cur.fetchall()
+    finally:
+        cur.close()
+        conn.close()
+    record_audit("Exported audit logs", "audit_logs", affected_record="XLSX")
+    return export_logs_xlsx(rows, columns, "audit_logs.xlsx", "Audit Logs")
+
+
+@app.route("/admin/system-health")
+@admin_required
+def admin_system_health():
+    started_at = getattr(app, "_started_at", datetime.now(timezone.utc))
+    if not hasattr(app, "_started_at"):
+        app._started_at = started_at
+    uptime_seconds = int((datetime.now(timezone.utc) - started_at).total_seconds())
+    db_status = "healthy"
+    db_response_ms = None
+    try:
+        start = time.time()
+        conn = db()
+        cur = conn.cursor()
+        cur.execute("SELECT 1")
+        cur.fetchone()
+        cur.close()
+        conn.close()
+        db_response_ms = round((time.time() - start) * 1000, 1)
+    except Exception as exc:
+        db_status = "critical"
+        record_system_log("Database", "health_check_failed", level="CRITICAL",
+                          success=False, error_details=str(exc))
+
+    conn = db()
+    cur = conn.cursor(dictionary=True)
+    try:
+        cur.execute(
+            "SELECT COUNT(*) AS total FROM email_logs "
+            "WHERE status IN ('Failed','Pending Retry')"
+        )
+        failed_emails = cur.fetchone()["total"]
+        cur.execute(
+            "SELECT COUNT(*) AS total FROM email_logs WHERE status='Pending Retry'"
+        )
+        pending_emails = cur.fetchone()["total"]
+        cur.execute(
+            "SELECT * FROM system_logs WHERE level='CRITICAL' "
+            "ORDER BY created_at DESC LIMIT 10"
+        )
+        critical_errors = cur.fetchall()
+        cur.execute(
+            "SELECT * FROM system_logs WHERE category='Security' "
+            "ORDER BY created_at DESC LIMIT 10"
+        )
+        security_events = cur.fetchall()
+    finally:
+        cur.close()
+        conn.close()
+
+    ai_settings = load_ai_settings()
+    ai_provider = ai_settings["ai_provider"].strip().lower()
+    ai_model_configured = bool(
+        ai_settings["ai_model"].strip() or os.getenv("AI_MODEL", "").strip()
+    )
+    ai_endpoint_configured = (
+        ai_provider in {"openai", "openai api"}
+        or (
+            ai_provider in {"openai-compatible", "openai compatible"}
+            and os.getenv("AI_BASE_URL", "").startswith("https://")
+        )
+    )
+    ai_configured = bool(
+        os.getenv("AI_API_KEY") and ai_model_configured and ai_endpoint_configured
+    )
+    ai_status = (
+        "warning" if ai_settings["ai_enabled"] == "1" and ai_configured
+        else "not configured"
+    )
+    email_status = "healthy" if os.getenv("SMTP_PASSWORD") else "not configured"
+    cloudinary_status = (
+        "healthy" if all([
+            os.getenv("CLOUDINARY_CLOUD_NAME"),
+            os.getenv("CLOUDINARY_API_KEY"),
+            os.getenv("CLOUDINARY_API_SECRET"),
+        ]) else "not configured"
+    )
+    health = {
+        "Application": ("healthy", "Running"),
+        "Database": (db_status, f"{db_response_ms} ms" if db_response_ms is not None else "Unavailable"),
+        "Email": (email_status, "SMTP secret configured" if email_status == "healthy" else "SMTP password not configured"),
+        "Cloudinary": (cloudinary_status, "Credentials configured" if cloudinary_status == "healthy" else "Credentials not configured"),
+        "AI": (
+            ai_status,
+            "Configured; connectivity is checked when a visitor sends a message."
+            if ai_status == "warning"
+            else "Disabled or missing provider, model, or API key.",
+        ),
+        "Background jobs": ("unknown", "Requires the external Render Cron Job"),
+    }
+    return render_template(
+        "admin_system_health.html",
+        health=health,
+        uptime_seconds=uptime_seconds,
+        failed_emails=failed_emails,
+        pending_emails=pending_emails,
+        critical_errors=critical_errors,
+        security_events=security_events,
+        log_retention=load_log_retention_settings(),
+    )
+
+
+@app.route("/admin/log-retention", methods=["POST"])
+@admin_required
+def update_log_retention():
+    retention = {}
+    try:
+        for key in ("system_log_retention_days", "audit_log_retention_days"):
+            days = int(request.form.get(key, ""))
+            if days < 0 or days > 36500:
+                raise ValueError()
+            retention[key] = days
+    except ValueError:
+        flash("Retention must be between 0 and 36,500 days; 0 keeps records indefinitely.", "error")
+        return redirect(url_for("admin_system_health"))
+
+    conn = db()
+    cur = conn.cursor()
+    try:
+        previous = load_log_retention_settings(conn)
+        for key, days in retention.items():
+            cur.execute(
+                "INSERT INTO site_settings (setting_key, setting_value) "
+                "VALUES (%s,%s) "
+                "ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)",
+                (key, str(days)),
+            )
+        record_audit(
+            "Updated log retention",
+            "log_retention",
+            previous_value=previous,
+            new_value=retention,
+            connection=conn,
+        )
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+    flash("Log retention settings saved. Expired records will be archived by the scheduled job.", "success")
+    return redirect(url_for("admin_system_health"))
+
+
+@app.route("/admin/ai-conversations")
+@admin_required
+def admin_ai_conversations():
+    conn = db()
+    cur = conn.cursor(dictionary=True)
+    try:
+        cur.execute(
+            """SELECT c.*, COUNT(m.id) AS message_count
+            FROM ai_conversations c LEFT JOIN ai_messages m ON m.conversation_id=c.id
+            GROUP BY c.id ORDER BY c.updated_at DESC LIMIT 500"""
+        )
+        conversations = cur.fetchall()
+    finally:
+        cur.close()
+        conn.close()
+    return render_template("admin_ai_conversations.html", conversations=conversations)
+
+
+@app.route("/admin/ai-settings", methods=["GET", "POST"])
+@admin_required
+def admin_ai_settings():
+    if request.method == "POST":
+        conn = db()
+        cur = conn.cursor()
+        try:
+            for key in AI_DEFAULT_SETTINGS:
+                value = "1" if key == "ai_enabled" and request.form.get(key) else ""
+                if key != "ai_enabled":
+                    value = request.form.get(key, AI_DEFAULT_SETTINGS[key]).strip()
+                cur.execute(
+                    "INSERT INTO site_settings (setting_key, setting_value) "
+                    "VALUES (%s,%s) "
+                    "ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)",
+                    (key, value[:8000]),
+                )
+            conn.commit()
+        finally:
+            cur.close()
+            conn.close()
+        record_audit("Updated AI settings", "ai_settings")
+        record_system_log("AI assistant", "settings_updated", "AI settings changed.")
+        flash("AI settings saved.", "success")
+        return redirect(url_for("admin_ai_settings"))
+    return render_template(
+        "admin_ai_settings.html",
+        ai_settings=load_ai_settings(),
+        ai_api_key_configured=bool(os.getenv("AI_API_KEY")),
+    )
 
 
 @app.route("/admin")
 @admin_required
 def admin_dashboard():
+    selected_period = request.args.get("period", "this_month")
+    try:
+        report_start, report_end = report_period(
+            selected_period,
+            request.args.get("start", ""),
+            request.args.get("end", ""),
+        )
+    except ValueError as exc:
+        flash(str(exc), "error")
+        selected_period = "this_month"
+        report_start, report_end = report_period(selected_period)
+    report = load_report_data(report_start, report_end)
+
     conn = db()
     cur = conn.cursor(dictionary=True)
     try:
@@ -1046,6 +3294,13 @@ def admin_dashboard():
         total = cur.fetchone()["total"]
         cur.execute("SELECT COUNT(*) AS total FROM bookings WHERE status='Pending'")
         pending = cur.fetchone()["total"]
+        cur.execute("SELECT COUNT(*) AS total FROM enquiries WHERE status='New'")
+        new_inquiry_count = cur.fetchone()["total"]
+        cur.execute(
+            """SELECT COUNT(*) AS total FROM email_logs
+            WHERE status IN ('Failed','Pending Retry')"""
+        )
+        retry_email_count = cur.fetchone()["total"]
         cur.execute(
             """SELECT bookings.*, apartments.name AS apartment_name,
             TIME_FORMAT(bookings.check_in_time, '%H:%i') AS check_in_time_display,
@@ -1054,6 +3309,16 @@ def admin_dashboard():
             ORDER BY bookings.created_at DESC LIMIT 100"""
         )
         bookings = cur.fetchall()
+        cur.execute(
+            """SELECT h.id, h.old_status, h.new_status, h.actor_type,
+            h.reason, h.created_at, b.booking_reference, b.guest_name,
+            admins.username AS admin_username
+            FROM booking_status_history h
+            JOIN bookings b ON b.id=h.booking_id
+            LEFT JOIN admins ON admins.id=h.actor_id
+            ORDER BY h.created_at DESC, h.id DESC LIMIT 100"""
+        )
+        booking_history = cur.fetchall()
         cur.execute("SELECT * FROM apartments ORDER BY id DESC")
         apartments = cur.fetchall()
         cur.execute(
@@ -1068,7 +3333,14 @@ def admin_dashboard():
         apartment_images = cur.fetchall()
         cur.execute("SELECT * FROM enquiries ORDER BY created_at DESC LIMIT 100")
         enquiries = cur.fetchall()
-        cur.execute("SELECT id, username, created_at FROM admins ORDER BY id")
+        email_settings = load_email_settings(conn)
+        cur.execute(
+            """SELECT id, recipient, category, related_ref, subject, status,
+            attempts, next_attempt_at, last_error, created_at, sent_at
+            FROM email_logs ORDER BY created_at DESC LIMIT 100"""
+        )
+        email_logs = cur.fetchall()
+        cur.execute("SELECT id, username, role, created_at FROM admins ORDER BY id")
         admins = cur.fetchall()
         cur.execute("SELECT id, question, answer, sort_order, is_active FROM faqs ORDER BY sort_order, id")
         all_faqs = cur.fetchall()
@@ -1088,14 +3360,38 @@ def admin_dashboard():
     }
     return render_template(
         "admin_dashboard.html",
+        ADMIN_ROLE_LABELS=ADMIN_ROLES,
         total=total,
         pending=pending,
         bookings=bookings,
+        booking_history=booking_history,
         apartments=apartments,
         enquiries=enquiries,
         admins=admins,
         all_faqs=all_faqs,
         site_images=site_images,
+        email_settings=email_settings,
+        smtp_password_configured=bool(os.getenv("SMTP_PASSWORD")),
+        email_logs=email_logs,
+        pending_email_count=sum(
+            1 for entry in email_logs if entry["status"] == "Pending Retry"
+        ),
+        new_inquiry_count=new_inquiry_count,
+        retry_email_count=retry_email_count,
+        status_options={
+            booking["id"]: booking_status_options(booking["status"])
+            for booking in bookings
+        },
+        report=report,
+        report_period_name=selected_period,
+        chart_max_booking_count=max(
+            (item["bookings"] for item in report["trend_rows"]),
+            default=1,
+        ),
+        chart_max_apartment_count=max(
+            (item["count"] for item in report["apartment_rows"]),
+            default=1,
+        ),
     )
 
 
@@ -1103,18 +3399,246 @@ def admin_dashboard():
 @admin_required
 def booking_status(booking_id):
     status = request.form.get("status")
-    if status not in ("Pending", "Confirmed", "Cancelled", "Completed"):
+    if status not in (
+        "Approved",
+        "Confirmed",
+        "Rejected",
+        "Cancelled",
+        "Completed",
+    ):
         abort(400)
-    conn = db()
-    cur = conn.cursor()
+    reason = request.form.get("reason", "").strip()
+    if status == "Rejected" and not reason:
+        flash("A rejection reason is required.", "error")
+        return admin_section("bookings")
     try:
-        cur.execute("UPDATE bookings SET status=%s WHERE id=%s", (status, booking_id))
-        conn.commit()
-    finally:
-        cur.close()
-        conn.close()
+        booking, previous_status = change_booking_status(
+            booking_id,
+            status,
+            reason=reason,
+            actor_id=session.get("admin_id"),
+        )
+    except LookupError:
+        flash("Booking was not found.", "error")
+        return admin_section("bookings")
+    except ValueError as exc:
+        flash(str(exc), "error")
+        return admin_section("bookings")
+    if booking is None:
+        flash("Booking status is unchanged.", "error")
+        return admin_section("bookings")
+    record_audit(
+        f"Changed booking status to {status}",
+        "bookings",
+        affected_record=booking["booking_reference"],
+        previous_value=previous_status,
+        new_value=status,
+        reference_id=booking["booking_reference"],
+    )
+    record_system_log(
+        "Booking system",
+        "booking_status_changed",
+        f"Booking {booking['booking_reference']} changed to {status}.",
+        related_ref=booking["booking_reference"],
+    )
     flash("Booking status updated.", "success")
+    try:
+        notify_booking_status_change(load_email_settings(), booking, status, reason)
+    except MySQLConnectorError:
+        app.logger.exception(
+            "Booking %s status was saved, but notification setup could not be loaded.",
+            booking["booking_reference"],
+        )
+        flash(
+            "Status was saved, but notification settings could not be loaded.",
+            "error",
+        )
     return admin_section("bookings")
+
+
+@app.route("/admin/email-settings", methods=["POST"])
+@admin_required
+def update_email_settings():
+    primary = request.form.get("primary_recipient", "").strip()
+    additional = request.form.get("additional_recipients", "").strip()
+    smtp_host = request.form.get("smtp_host", "").strip()
+    smtp_port_text = request.form.get("smtp_port", "587").strip()
+    smtp_username = request.form.get("smtp_username", "").strip()
+    sender_email = request.form.get("sender_email", "").strip()
+    sender_name = request.form.get("sender_name", "").strip()
+
+    try:
+        parse_recipients(primary, additional)
+        smtp_port = int(smtp_port_text)
+        if not 1 <= smtp_port <= 65535:
+            raise ValueError("SMTP port must be between 1 and 65535.")
+        if len(smtp_host) > 255 or any(char.isspace() for char in smtp_host):
+            raise ValueError("Enter a valid SMTP host.")
+        if len(smtp_username) > 254:
+            raise ValueError("SMTP username is too long.")
+        if len(sender_name) > 150:
+            raise ValueError("Sender name must be 150 characters or fewer.")
+        if smtp_host and (not sender_email or not valid_email(sender_email)):
+            raise ValueError("Enter a valid sender email address.")
+        if sender_email and not valid_email(sender_email):
+            raise ValueError("Enter a valid sender email address.")
+    except ValueError as exc:
+        flash(str(exc), "error")
+        return admin_section("email-settings")
+
+    values = {
+        "primary_recipient": primary,
+        "additional_recipients": additional,
+        "smtp_host": smtp_host,
+        "smtp_port": str(smtp_port),
+        "smtp_username": smtp_username,
+        "sender_email": sender_email,
+        "sender_name": sender_name or "Lisa Apartments",
+        "notify_bookings": "1" if request.form.get("notify_bookings") == "on" else "0",
+        "notify_contacts": "1" if request.form.get("notify_contacts") == "on" else "0",
+        "notify_inquiries": "1" if request.form.get("notify_inquiries") == "on" else "0",
+        "monthly_reports": "1" if request.form.get("monthly_reports") == "on" else "0",
+    }
+    connection = db()
+    cursor = connection.cursor()
+    try:
+        cursor.executemany(
+            """INSERT INTO site_settings (setting_key, setting_value)
+            VALUES (%s,%s)
+            ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)""",
+            [
+                (f"email_{key}", value)
+                for key, value in values.items()
+            ],
+        )
+        connection.commit()
+    finally:
+        cursor.close()
+        connection.close()
+    flash(
+        "Email settings saved. Set or update SMTP_PASSWORD in Render to change the SMTP password.",
+        "success",
+    )
+    return admin_section("email-settings")
+
+
+@app.route("/admin/enquiry/<int:enquiry_id>/status", methods=["POST"])
+@admin_required
+def update_enquiry_status(enquiry_id):
+    status = request.form.get("status", "")
+    if status not in ("New", "In Progress", "Responded", "Closed"):
+        abort(400)
+    connection = db()
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            "UPDATE enquiries SET status=%s WHERE id=%s",
+            (status, enquiry_id),
+        )
+        updated = cursor.rowcount
+        connection.commit()
+    finally:
+        cursor.close()
+        connection.close()
+    flash(
+        "Inquiry status updated." if updated else "Inquiry was not found.",
+        "success" if updated else "error",
+    )
+    return admin_section("enquiries")
+
+
+@app.route("/admin/email-log/<int:email_log_id>/retry", methods=["POST"])
+@admin_required
+def retry_email_log(email_log_id):
+    try:
+        sent = retry_email_delivery(email_log_id, force=True)
+    except LookupError:
+        flash("Email log entry was not found.", "error")
+        return admin_section("email-logs")
+    if sent:
+        flash("Email delivery succeeded.", "success")
+    else:
+        flash("Email delivery failed again; see the error in Email Logs.", "error")
+    return admin_section("email-logs")
+
+
+@app.route("/admin/reports/export/<file_format>")
+@admin_required
+def export_report(file_format):
+    if file_format not in ("xlsx", "pdf"):
+        abort(404)
+    try:
+        period_name = request.args.get("period", "this_month")
+        start, end = report_period(
+            period_name,
+            request.args.get("start", ""),
+            request.args.get("end", ""),
+        )
+    except ValueError as exc:
+        abort(400, description=str(exc))
+    report = load_report_data(start, end)
+    if file_format == "xlsx":
+        content = create_xlsx(report)
+        mimetype = (
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+    else:
+        content = create_pdf(report)
+        mimetype = "application/pdf"
+    output = io.BytesIO(content)
+    output.seek(0)
+    return send_file(
+        output,
+        mimetype=mimetype,
+        as_attachment=True,
+        download_name=f"lisa-apartments-report-{start}-{end}.{file_format}",
+    )
+
+
+@app.route("/admin/reports/send", methods=["POST"])
+@admin_required
+def send_report_manually():
+    period_name = request.form.get("period", "this_month")
+    try:
+        start, end = report_period(
+            period_name,
+            request.form.get("start", ""),
+            request.form.get("end", ""),
+        )
+        report = load_report_data(start, end)
+        settings = load_email_settings()
+        report_ref = f"{start.isoformat()}:{end.isoformat()}"
+        sent = send_to_admins(
+            settings,
+            f"Lisa Apartments report — {start} to {end}",
+            branded_email(
+                f"Performance report — {start} to {end}",
+                report_email_content(report),
+                email_logo_url(),
+            ),
+            (
+                f"Lisa Apartments report for {start} to {end}. Booking value: "
+                f"KSh {report['booking_value']:,.2f}; actual payments are not tracked."
+            ),
+            "manual_report",
+            report_ref,
+            f"manual-report:{report_ref}:{uuid.uuid4().hex}",
+            report_attachments(report, f"lisa-apartments-report-{start}-{end}"),
+        )
+    except ValueError as exc:
+        flash(str(exc), "error")
+        return admin_section("reports")
+    except MySQLConnectorError:
+        app.logger.exception("Manual report email could not be prepared.")
+        flash("The report could not be emailed. Check application logs.", "error")
+        return admin_section("reports")
+    flash(
+        "Report email sent to all configured recipients."
+        if sent
+        else "Report email is queued for retry or failed; check Email Logs.",
+        "success" if sent else "error",
+    )
+    return admin_section("reports")
 
 
 @app.route("/admin/apartment", methods=["POST"])
@@ -1839,6 +4363,10 @@ def delete_enquiry(enquiry_id):
 def add_admin_user():
     username = request.form.get("username", "").strip()
     password = request.form.get("password", "")
+    role = request.form.get("role", "booking_manager")
+    if role not in ADMIN_ROLES:
+        flash("Choose a valid administrator role.", "error")
+        return admin_section("admin-users")
     if len(username) < 3 or len(username) > 80:
         flash("Admin usernames must be between 3 and 80 characters.", "error")
         return admin_section("admin-users")
@@ -1854,14 +4382,67 @@ def add_admin_user():
             flash("That admin username already exists.", "error")
             return admin_section("admin-users")
         cur.execute(
-            "INSERT INTO admins (username, password_hash) VALUES (%s,%s)",
-            (username, generate_password_hash(password)),
+            "INSERT INTO admins (username, password_hash, role) VALUES (%s,%s,%s)",
+            (username, generate_password_hash(password), role),
+        )
+        new_admin_id = cur.lastrowid
+        record_audit(
+            "Created admin account",
+            "admins",
+            affected_record=username,
+            new_value={"role": role},
+            reference_id=str(new_admin_id),
+            connection=conn,
         )
         conn.commit()
     finally:
         cur.close()
         conn.close()
     flash("Admin account created.", "success")
+    return admin_section("admin-users")
+
+
+@app.route("/admin/users/<int:admin_id>/role", methods=["POST"])
+@admin_required
+def update_admin_role(admin_id):
+    role = request.form.get("role", "")
+    if role not in ADMIN_ROLES:
+        flash("Choose a valid administrator role.", "error")
+        return admin_section("admin-users")
+    if admin_id == session.get("admin_id"):
+        flash("You cannot change your own administrator role.", "error")
+        return admin_section("admin-users")
+
+    conn = db()
+    cur = conn.cursor(dictionary=True)
+    try:
+        cur.execute("SELECT id, username, role FROM admins WHERE id=%s", (admin_id,))
+        target = cur.fetchone()
+        if target is None:
+            flash("Admin account was not found.", "error")
+            return admin_section("admin-users")
+        if target["role"] == "super_admin" and role != "super_admin":
+            cur.execute("SELECT COUNT(*) AS total FROM admins WHERE role='super_admin'")
+            if cur.fetchone()["total"] <= 1:
+                flash("The last super administrator cannot be demoted.", "error")
+                return admin_section("admin-users")
+        cur.execute("UPDATE admins SET role=%s WHERE id=%s", (role, admin_id))
+        record_audit(
+            "Changed administrator role",
+            "admins",
+            affected_record=target["username"],
+            previous_value={"role": target["role"]},
+            new_value={"role": role},
+            reference_id=str(admin_id),
+            connection=conn,
+        )
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+    flash("Administrator role updated.", "success")
     return admin_section("admin-users")
 
 
@@ -1875,11 +4456,24 @@ def update_admin_password(admin_id):
     conn = db()
     cur = conn.cursor()
     try:
+        cur.execute("SELECT username FROM admins WHERE id=%s", (admin_id,))
+        admin = cur.fetchone()
+        if admin is None:
+            flash("Admin account was not found.", "error")
+            return admin_section("admin-users")
         cur.execute(
             "UPDATE admins SET password_hash=%s WHERE id=%s",
             (generate_password_hash(password), admin_id),
         )
         updated = cur.rowcount
+        if updated:
+            record_audit(
+                "Changed administrator password",
+                "admins",
+                affected_record=admin[0],
+                reference_id=str(admin_id),
+                connection=conn,
+            )
         conn.commit()
     finally:
         cur.close()
@@ -1901,8 +4495,22 @@ def delete_admin_user(admin_id):
         if cur.fetchone()[0] <= 1:
             flash("The last admin account cannot be deleted.", "error")
             return admin_section("admin-users")
+        cur.execute("SELECT username, role FROM admins WHERE id=%s", (admin_id,))
+        admin = cur.fetchone()
+        if admin is None:
+            flash("Admin account was not found.", "error")
+            return admin_section("admin-users")
         cur.execute("DELETE FROM admins WHERE id=%s", (admin_id,))
         deleted = cur.rowcount
+        if deleted:
+            record_audit(
+                "Deleted admin account",
+                "admins",
+                affected_record=admin[0],
+                previous_value={"role": admin[1]},
+                reference_id=str(admin_id),
+                connection=conn,
+            )
         conn.commit()
     finally:
         cur.close()

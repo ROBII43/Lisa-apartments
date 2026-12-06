@@ -7,8 +7,31 @@
     <div class="admin-top-actions"><a class="btn btn-outline-dark" href="{{ url_for('home') }}" target="_blank" rel="noopener">View website <span aria-hidden="true">↗</span></a><form method="post" action="{{ url_for('admin_logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-dark">Log out</button></form></div>
   </div>
   <nav class="admin-nav" aria-label="Dashboard sections">
-    <a href="#bookings">Bookings <span>{{ pending }} pending</span></a><a href="#apartments">Apartments</a><a href="#enquiries">Enquiries</a><a href="#site-settings">Website content</a><a href="#site-images">Photo galleries</a><a href="#faqs">FAQs</a><a href="#admin-users">Admin accounts</a>
+    {% if session.admin_role in ['super_admin','booking_manager'] %}
+    <a href="#bookings">Bookings <span>{{ pending }} pending</span></a>
+    <a href="#booking-history">Status history</a>
+    <a href="#enquiries">Inquiries <span>{{ new_inquiry_count }} new</span></a>
+    <a href="#reports">Reports</a>
+    {% endif %}
+    {% if session.admin_role == 'super_admin' %}
+    <a href="#email-settings">Email settings</a>
+    <a href="#email-logs">Email logs <span>{{ retry_email_count }} attention</span></a>
+    <a href="#admin-users">Admin accounts</a>
+    {% endif %}
+    {% if session.admin_role in ['super_admin','content_manager'] %}
+    <a href="#apartments">Apartments</a><a href="#site-settings">Website content</a><a href="#site-images">Photo galleries</a><a href="#faqs">FAQs</a>
+    {% endif %}
+    {% if session.admin_role in ['super_admin','auditor'] %}
+    <a href="{{ url_for('admin_system_logs') }}">System logs</a>
+    <a href="{{ url_for('admin_audit_logs') }}">Audit logs</a>
+    <a href="{{ url_for('admin_system_health') }}">System health</a>
+    <a href="{{ url_for('admin_ai_conversations') }}">AI conversations</a>
+    {% endif %}
+    {% if session.admin_role == 'super_admin' %}
+    <a href="{{ url_for('admin_ai_settings') }}">AI settings</a>
+    {% endif %}
   </nav>
+  {% if session.admin_role in ['super_admin','booking_manager'] %}
   <div class="stats">
     <div><span>Total booking requests</span><strong>{{ total }}</strong></div>
     <div><span>Pending requests</span><strong>{{ pending }}</strong></div>
@@ -30,12 +53,23 @@
           <td>{{ b.guests }}</td>
           <td><a href="tel:{{ b.guest_phone|replace(' ', '') }}">{{ b.guest_phone }}</a>{% if b.guest_email %}<br><a href="mailto:{{ b.guest_email }}">{{ b.guest_email }}</a>{% endif %}</td>
           <td><span class="status status-{{ b.status|lower }}">{{ b.status }}</span></td>
-          <td><form method="post" action="{{ url_for('booking_status', booking_id=b.id) }}" class="inline-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><select name="status" aria-label="Booking status">{% for s in ['Pending','Confirmed','Cancelled','Completed'] %}<option {% if b.status==s %}selected{% endif %}>{{ s }}</option>{% endfor %}</select><button class="small-btn">Save</button></form></td>
+          <td><form method="post" action="{{ url_for('booking_status', booking_id=b.id) }}" class="inline-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><select name="status" aria-label="Booking status">{% for s in status_options[b.id] %}<option value="{{ s }}" {% if b.status==s %}selected{% endif %}>{{ s }}</option>{% endfor %}</select><input name="reason" aria-label="Rejection reason if rejecting" placeholder="Reason if rejecting"><button class="small-btn">Save</button></form></td>
         </tr>
       {% else %}<tr><td colspan="7" class="table-empty">No booking requests yet.</td></tr>{% endfor %}
     </tbody></table></div>
   </section>
 
+  <section class="admin-panel" id="booking-history">
+    <div class="admin-panel-heading"><div><span class="eyebrow">AUDIT TRAIL</span><h2>Booking status history</h2></div><span class="admin-count">{{ booking_history|length }} recent</span></div>
+    <div class="table-scroll"><table><thead><tr><th>Reference</th><th>Guest</th><th>Previous status</th><th>New status</th><th>Updated by</th><th>Reason</th><th>Time</th></tr></thead><tbody>
+      {% for item in booking_history %}
+        <tr><td>{{ item.booking_reference }}</td><td>{{ item.guest_name }}</td><td>{{ item.old_status or 'New request' }}</td><td>{{ item.new_status }}</td><td>{{ item.admin_username or item.actor_type }}</td><td>{{ item.reason or '—' }}</td><td>{{ item.created_at }}</td></tr>
+      {% else %}<tr><td colspan="7" class="table-empty">No booking status changes recorded yet.</td></tr>{% endfor %}
+    </tbody></table></div>
+  </section>
+  {% endif %}
+
+  {% if session.admin_role in ['super_admin','content_manager'] %}
   <section class="admin-panel" id="apartments">
     <div class="admin-panel-heading"><div><span class="eyebrow">YOUR ACCOMMODATION</span><h2>Apartment listings</h2></div><span class="admin-count">{{ apartments|length }} listings</span></div>
     <p class="admin-panel-note">Add and update property details, rates, amenities and Cloudinary photo galleries. Listings marked hidden will not appear on the public website.</p>
@@ -82,16 +116,111 @@
       </form>
     </details>
   </section>
+  {% endif %}
 
+  {% if session.admin_role in ['super_admin','booking_manager'] %}
   <section class="admin-panel" id="enquiries">
-    <div class="admin-panel-heading"><div><span class="eyebrow">GUEST MESSAGES</span><h2>Enquiries</h2></div><span class="admin-count">{{ enquiries|length }} recent</span></div>
+    <div class="admin-panel-heading"><div><span class="eyebrow">GUEST MESSAGES</span><h2>Inquiries</h2></div><span class="admin-count">{{ enquiries|length }} recent</span></div>
     <div class="admin-enquiry-list">
       {% for e in enquiries %}
-        <article class="admin-enquiry"><div class="admin-enquiry-head"><div><strong>{{ e.name }}</strong><span>{{ e.created_at }}</span></div><form method="post" action="{{ url_for('delete_enquiry', enquiry_id=e.id) }}" data-confirm="Delete this enquiry?"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="admin-danger">Delete</button></form></div><div class="admin-enquiry-contact"><a href="tel:{{ e.phone|replace(' ', '') }}">{{ e.phone }}</a></div><p>{{ e.message }}</p></article>
+        <article class="admin-enquiry">
+          <div class="admin-enquiry-head"><div><strong>{{ e.name }}</strong><span>{{ e.created_at }}</span><span class="status status-{{ e.status|lower|replace(' ', '-') }}">{{ e.status }}</span></div><form method="post" action="{{ url_for('delete_enquiry', enquiry_id=e.id) }}" data-confirm="Delete this inquiry?"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="admin-danger">Delete</button></form></div>
+          <div class="admin-enquiry-contact"><a href="tel:{{ e.phone|replace(' ', '') }}">{{ e.phone }}</a>{% if e.email %} · <a href="mailto:{{ e.email }}">{{ e.email }}</a>{% endif %}</div>
+          <p><strong>{{ e.subject or 'No subject' }}</strong> · {{ e.category|capitalize }}</p><p>{{ e.message }}</p>
+          <form method="post" action="{{ url_for('update_enquiry_status', enquiry_id=e.id) }}" class="inline-form enquiry-status-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><select name="status" aria-label="Inquiry status">{% for status in ['New','In Progress','Responded','Closed'] %}<option value="{{ status }}" {% if e.status == status %}selected{% endif %}>{{ status }}</option>{% endfor %}</select><button class="small-btn">Update status</button></form>
+        </article>
       {% else %}<p class="table-empty">No enquiries received yet.</p>{% endfor %}
     </div>
   </section>
 
+  <section class="admin-panel" id="reports">
+    <div class="admin-panel-heading"><div><span class="eyebrow">BUSINESS OVERVIEW</span><h2>Reports</h2></div><span class="admin-count">{{ report.period_start }} – {{ report.period_end }}</span></div>
+    <form method="get" action="{{ url_for('admin_dashboard') }}#reports" class="report-filter-form">
+      <label>Date range<select name="period">{% for value, label in [('today','Today'),('this_week','This week'),('this_month','This month'),('last_month','Last month'),('custom','Custom range')] %}<option value="{{ value }}" {% if report_period_name == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+      <label>Start date<input type="date" name="start" value="{{ request.args.get('start','') }}"></label>
+      <label>End date<input type="date" name="end" value="{{ request.args.get('end','') }}"></label>
+      <button class="small-btn">Apply filters</button>
+      <a class="small-btn report-export-link" href="{{ url_for('export_report', file_format='xlsx', period=report_period_name, start=request.args.get('start',''), end=request.args.get('end','')) }}">Export Excel</a>
+      <a class="small-btn report-export-link" href="{{ url_for('export_report', file_format='pdf', period=report_period_name, start=request.args.get('start',''), end=request.args.get('end','')) }}">Export PDF</a>
+      <button class="small-btn" type="button" onclick="window.print()">Print</button>
+    </form>
+    <div class="stats report-summary">
+      <div><span>Total booking requests</span><strong>{{ report.total_bookings }}</strong></div>
+      <div><span>Pending</span><strong>{{ report.status_counts.Pending }}</strong></div>
+      <div><span>Approved (including legacy confirmed)</span><strong>{{ report.status_counts.Approved }}</strong></div>
+      <div><span>Rejected</span><strong>{{ report.status_counts.Rejected }}</strong></div>
+      <div><span>Cancelled</span><strong>{{ report.status_counts.Cancelled }}</strong></div>
+      <div><span>Completed</span><strong>{{ report.status_counts.Completed }}</strong></div>
+      <div><span>Booking value (not cash received)</span><strong>KSh {{ "{:,.2f}".format(report.booking_value) }}</strong></div>
+      <div><span>Approved/completed booking value</span><strong>KSh {{ "{:,.2f}".format(report.approved_booking_value) }}</strong></div>
+      <div><span>Conversion rate</span><strong>{{ report.conversion_rate }}%</strong></div>
+      <div><span>Inquiries · new · responded</span><strong>{{ report.inquiry_total }} · {{ report.inquiry_new }} · {{ report.inquiry_responded }}</strong></div>
+      <div><span>Repeat customers</span><strong>{{ report.repeat_customers }}</strong></div>
+      <div><span>Booked check-ins · check-outs</span><strong>{{ report.check_ins }} · {{ report.check_outs }}</strong></div>
+      <div><span>Booked room nights (not verified occupancy)</span><strong>{{ report.occupied_room_nights }}</strong></div>
+      <div><span>Payments received</span><strong>Not tracked</strong></div>
+    </div>
+    <p class="admin-panel-note">Booking value is based on the saved nightly rate at request time; it is not money received. Historical requests without a saved value are excluded. There is no payment ledger or apartment inventory total, so actual receipts and occupancy percentage are not reported.</p>
+    <div class="report-charts">
+      <div><h3>Booking trend by month</h3>
+        {% for item in report.trend_rows %}
+          <div class="report-bar-row"><span>{{ item.month }}</span><div class="report-bar"><span style="width: {{ ((item.bookings * 100) / chart_max_booking_count)|round(0) }}%"></span></div><strong>{{ item.bookings }}</strong></div>
+        {% else %}<p class="table-empty">No booking trend for this period.</p>{% endfor %}
+      </div>
+      <div><h3>Most requested apartments</h3>
+        {% for item in report.apartment_rows %}
+          <div class="report-bar-row"><span>{{ item.name }}</span><div class="report-bar"><span style="width: {{ ((item.count * 100) / chart_max_apartment_count)|round(0) }}%"></span></div><strong>{{ item.count }}</strong></div>
+        {% else %}<p class="table-empty">No apartment requests for this period.</p>{% endfor %}
+      </div>
+    </div>
+    <div class="report-actions">
+      <form method="post" action="{{ url_for('send_report_manually') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="period" value="{{ report_period_name }}"><input type="hidden" name="start" value="{{ request.args.get('start','') }}"><input type="hidden" name="end" value="{{ request.args.get('end','') }}"><button class="btn btn-dark">Email this report to administrators</button></form>
+    </div>
+    <label class="report-search">Search report rows<input type="search" data-report-search placeholder="Search reference, guest or apartment"></label>
+    <div class="table-scroll"><table data-report-table><thead><tr><th>Reference</th><th>Guest</th><th>Apartment</th><th>Dates</th><th>Status</th><th>Booking value</th></tr></thead><tbody>
+      {% for b in report.bookings %}<tr><td>{{ b.booking_reference }}</td><td>{{ b.guest_name }}</td><td>{{ b.apartment_name or 'Any available' }}</td><td>{{ b.check_in }} – {{ b.check_out }}</td><td>{{ b.status }}</td><td>{% if b.booking_value is not none %}KSh {{ "{:,.2f}".format(b.booking_value) }}{% else %}Not available{% endif %}</td></tr>
+      {% else %}<tr><td colspan="6" class="table-empty">No bookings for this period.</td></tr>{% endfor %}
+    </tbody></table></div>
+  </section>
+  {% endif %}
+
+  {% if session.admin_role == 'super_admin' %}
+  <section class="admin-panel" id="email-settings">
+    <div class="admin-panel-heading"><div><span class="eyebrow">DELIVERY CONFIGURATION</span><h2>Email notification settings</h2></div></div>
+    <p class="admin-panel-note">SMTP passwords are never saved in TiDB or displayed here. Set <code>SMTP_PASSWORD</code> as a Render secret environment variable. Gmail requires an app password.</p>
+    <form method="post" action="{{ url_for('update_email_settings') }}" class="settings-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="admin-edit-form">
+        <label>Primary notification email<input name="primary_recipient" type="email" value="{{ email_settings.primary_recipient }}" autocomplete="email"></label>
+        <label class="admin-field-full">Additional notification emails<textarea name="additional_recipients" rows="3" placeholder="One address per line, or separate with commas">{{ email_settings.additional_recipients }}</textarea></label>
+        <label>SMTP host<input name="smtp_host" value="{{ email_settings.smtp_host }}" placeholder="smtp.gmail.com"></label>
+        <label>SMTP port<input name="smtp_port" type="number" min="1" max="65535" value="{{ email_settings.smtp_port or '587' }}"></label>
+        <label>SMTP username<input name="smtp_username" value="{{ email_settings.smtp_username }}" autocomplete="username"></label>
+        <label>Sender email<input name="sender_email" type="email" value="{{ email_settings.sender_email }}"></label>
+        <label>Sender display name<input name="sender_name" value="{{ email_settings.sender_name }}" maxlength="150"></label>
+      </div>
+      <p class="admin-panel-note">SMTP password status: <strong>{{ 'configured in this process' if smtp_password_configured else 'not configured' }}</strong>. For Render, add it to the web service and cron job environment.</p>
+      <div class="email-notification-toggles">
+        <label class="checkbox-label"><input type="checkbox" name="notify_bookings" {% if email_settings.notify_bookings == '1' %}checked{% endif %}> Booking notifications</label>
+        <label class="checkbox-label"><input type="checkbox" name="notify_contacts" {% if email_settings.notify_contacts == '1' %}checked{% endif %}> Contact notifications</label>
+        <label class="checkbox-label"><input type="checkbox" name="notify_inquiries" {% if email_settings.notify_inquiries == '1' %}checked{% endif %}> Accommodation inquiry notifications</label>
+        <label class="checkbox-label"><input type="checkbox" name="monthly_reports" {% if email_settings.monthly_reports == '1' %}checked{% endif %}> Monthly reports</label>
+      </div>
+      <button class="btn btn-dark">Save email settings</button>
+    </form>
+  </section>
+
+  <section class="admin-panel" id="email-logs">
+    <div class="admin-panel-heading"><div><span class="eyebrow">DELIVERY HISTORY</span><h2>Email logs</h2></div><span class="admin-count">{{ email_logs|length }} recent</span></div>
+    <div class="table-scroll"><table><thead><tr><th>Recipient</th><th>Subject</th><th>Category / reference</th><th>Status</th><th>Attempts</th><th>Error</th><th>Created</th><th>Action</th></tr></thead><tbody>
+      {% for item in email_logs %}
+        <tr><td>{{ item.recipient or 'No recipient configured' }}</td><td>{{ item.subject }}</td><td>{{ item.category }}{% if item.related_ref %}<br>{{ item.related_ref }}{% endif %}</td><td>{{ item.status }}</td><td>{{ item.attempts }}</td><td class="email-log-error">{{ item.last_error or '—' }}</td><td>{{ item.created_at }}</td><td>{% if item.recipient and item.status != 'Sent' %}<form method="post" action="{{ url_for('retry_email_log', email_log_id=item.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="small-btn">Retry</button></form>{% else %}—{% endif %}</td></tr>
+      {% else %}<tr><td colspan="8" class="table-empty">No email deliveries recorded yet.</td></tr>{% endfor %}
+    </tbody></table></div>
+  </section>
+  {% endif %}
+
+  {% if session.admin_role in ['super_admin','content_manager'] %}
   <section class="admin-panel" id="site-settings">
     <div class="admin-panel-heading"><div><span class="eyebrow">YOUR BRAND, YOUR STORY</span><h2>Website content & business details</h2></div></div>
     <p class="admin-panel-note">Changes are published to the public website when saved. Leave a contact field blank to hide it.</p>
@@ -223,13 +352,22 @@
       </form>
     </details>
   </section>
+  {% endif %}
 
+  {% if session.admin_role == 'super_admin' %}
   <section class="admin-panel" id="admin-users">
     <div class="admin-panel-heading"><div><span class="eyebrow">TEAM ACCESS</span><h2>Admin accounts</h2></div><span class="admin-count">{{ admins|length }} accounts</span></div>
     <p class="admin-panel-note">Only give dashboard access to trusted team members. Passwords must be at least 12 characters.</p>
     <div class="admin-users-list">
       {% for admin in admins %}
-        <article class="admin-user-card"><div class="admin-user-head"><div><strong>{{ admin.username }}</strong><span>{{ 'Your account' if admin.id == session.admin_id else 'Administrator' }} · {{ admin.created_at }}</span></div>{% if admin.id == session.admin_id %}<span class="status status-active">Signed in</span>{% endif %}</div>
+        <article class="admin-user-card"><div class="admin-user-head"><div><strong>{{ admin.username }}</strong><span>{{ ADMIN_ROLE_LABELS.get(admin.role, admin.role) }} · {{ admin.created_at }}</span></div>{% if admin.id == session.admin_id %}<span class="status status-active">Signed in</span>{% endif %}</div>
+          {% if admin.id != session.admin_id %}
+          <form method="post" action="{{ url_for('update_admin_role', admin_id=admin.id) }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <label>Role<select name="role">{% for role_key, role_label in ADMIN_ROLE_LABELS.items() %}<option value="{{ role_key }}" {% if admin.role == role_key %}selected{% endif %}>{{ role_label }}</option>{% endfor %}</select></label>
+            <button class="small-btn">Update role</button>
+          </form>
+          {% endif %}
           <form method="post" action="{{ url_for('update_admin_password', admin_id=admin.id) }}" class="admin-password-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><label>Set new password<input type="password" name="password" minlength="12" required autocomplete="new-password" placeholder="At least 12 characters"></label><button class="small-btn">Update password</button></form>
           {% if admin.id != session.admin_id %}<form method="post" action="{{ url_for('delete_admin_user', admin_id=admin.id) }}" data-confirm="Delete this admin account?"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="admin-danger">Remove account</button></form>{% endif %}
         </article>
@@ -240,9 +378,11 @@
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <label>Username<input name="username" minlength="3" maxlength="80" required autocomplete="username"></label>
         <label>Password<input type="password" name="password" minlength="12" required autocomplete="new-password"></label>
+        <label>Role<select name="role">{% for role_key, role_label in ADMIN_ROLE_LABELS.items() %}<option value="{{ role_key }}" {% if role_key == 'booking_manager' %}selected{% endif %}>{{ role_label }}</option>{% endfor %}</select></label>
         <button class="btn btn-dark">Create admin account</button>
       </form>
     </details>
   </section>
+  {% endif %}
 </section>
 {% endblock %}

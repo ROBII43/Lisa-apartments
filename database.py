@@ -39,8 +39,21 @@ def _connection_config(include_database=True):
     return config
 
 
+def _connect(config):
+    connection = mysql.connector.connect(**config)
+    cursor = connection.cursor()
+    try:
+        cursor.execute("SET time_zone = '+00:00'")
+    except mysql.connector.Error:
+        connection.close()
+        raise
+    finally:
+        cursor.close()
+    return connection
+
+
 def get_connection():
-    return mysql.connector.connect(**_connection_config())
+    return _connect(_connection_config())
 
 
 def ensure_schema():
@@ -49,9 +62,7 @@ def ensure_schema():
     if _schema_ready:
         return
 
-    connection = mysql.connector.connect(
-        **_connection_config(include_database=False)
-    )
+    connection = _connect(_connection_config(include_database=False))
     cursor = connection.cursor()
 
     try:
@@ -144,6 +155,44 @@ def ensure_schema():
                 cursor.execute(
                     f"ALTER TABLE `{table}` ADD COLUMN `{column}` VARCHAR(255) NULL"
                 )
+
+        cursor.execute("SHOW COLUMNS FROM bookings LIKE 'booking_value'")
+        if cursor.fetchone() is None:
+            cursor.execute(
+                "ALTER TABLE bookings ADD COLUMN booking_value DECIMAL(10,2) NULL"
+            )
+
+        cursor.execute("SHOW COLUMNS FROM bookings LIKE 'status'")
+        booking_status = cursor.fetchone()
+        if booking_status and "Approved" not in booking_status[1]:
+            cursor.execute(
+                "ALTER TABLE bookings MODIFY COLUMN status "
+                "ENUM('Pending','Confirmed','Approved','Rejected','Cancelled','Completed') "
+                "NOT NULL DEFAULT 'Pending'"
+            )
+
+        enquiry_columns = (
+            ("email", "VARCHAR(254) NULL"),
+            ("subject", "VARCHAR(255) NULL"),
+            ("category", "ENUM('contact','inquiry') NOT NULL DEFAULT 'contact'"),
+            ("status", "ENUM('New','In Progress','Responded','Closed') "
+             "NOT NULL DEFAULT 'New'"),
+        )
+        for column, definition in enquiry_columns:
+            cursor.execute(
+                f"SHOW COLUMNS FROM enquiries LIKE '{column}'"
+            )
+            if cursor.fetchone() is None:
+                cursor.execute(
+                    f"ALTER TABLE enquiries ADD COLUMN `{column}` {definition}"
+                )
+
+        cursor.execute("SHOW COLUMNS FROM admins LIKE 'role'")
+        if cursor.fetchone() is None:
+            cursor.execute(
+                "ALTER TABLE admins "
+                "ADD COLUMN role VARCHAR(30) NOT NULL DEFAULT 'super_admin'"
+            )
 
         cursor.execute(
             "INSERT IGNORE INTO site_settings "

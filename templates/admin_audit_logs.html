@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Audit Logs | Lisa Apartments{% endblock %}
+{% block content %}
+<section class="admin-wrap">
+  <div class="admin-top"><div><span class="eyebrow">PROTECTED RECORDS</span><h1>Audit logs</h1></div><div><a class="btn btn-outline-dark" href="{{ url_for('admin_dashboard') }}">Back to dashboard</a><a class="small-btn" href="{{ url_for('export_audit_logs_csv') }}">Export CSV</a> <a class="small-btn" href="{{ url_for('export_audit_logs_xlsx') }}">Export Excel</a></div></div>
+  <div class="table-scroll"><table><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Module</th><th>Record</th><th>Status</th><th>IP</th></tr></thead><tbody>
+    {% for log in logs %}<tr><td>{{ log.created_at }}</td><td>{{ log.actor_name or 'System' }}</td><td>{{ log.action }}</td><td>{{ log.affected_module }}</td><td>{{ log.affected_record or log.reference_id or '—' }}</td><td>{{ 'Success' if log.success_status else 'Failure' }}</td><td>{{ log.ip_address or '—' }}</td></tr>
+    {% else %}<tr><td colspan="7" class="table-empty">No audit log entries.</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+{% endblock %}

@@ -98,6 +98,13 @@ Set the Render build command to `pip install -r requirements.txt` and the start 
 | `SESSION_COOKIE_SECURE` | `1` |
 | `PUBLIC_SITE_URL` | Canonical public HTTPS origin, e.g. `https://your-domain.example` |
 | `GOOGLE_SITE_VERIFICATION` | Optional HTML verification token for Search Console URL-prefix property |
+| `SMTP_HOST` | Optional default SMTP server; can also be set in Admin → Email settings |
+| `SMTP_PORT` | Optional SMTP port; defaults to `587` |
+| `SMTP_USERNAME` | Optional SMTP login username |
+| `SMTP_SENDER_EMAIL` | Optional sender email |
+| `SMTP_SENDER_NAME` | Optional sender display name |
+| `SMTP_PASSWORD` | SMTP account password or provider app password; keep it secret |
+| `SMTP_TIMEOUT` | Optional SMTP timeout in seconds; defaults to `20` |
 
 `BUSINESS_NAME`, `PUBLIC_PHONE`, `PUBLIC_EMAIL`, `WHATSAPP_NUMBER` and `LOCATION_TEXT` are optional environment settings. To test and prepare a deployment from PowerShell:
 ```powershell
@@ -109,7 +116,46 @@ git push origin (git branch --show-current)
 ```
 The last command triggers Render's connected-branch deployment when automatic deploys are enabled. Run the migration command only after configuring the live TiDB and Cloudinary credentials.
 
-## 8. SEO and Google indexing
+## 8. Booking notifications, inquiries and reports
+The admin dashboard includes SMTP settings, notification recipients, delivery history/retries, inquiry statuses, booking status history, and reports. Configure the SMTP host, port, username, sender and notification recipients in **Admin → Email settings**. Set `SMTP_PASSWORD` only in the Render environment (or local `.env`); it is never stored in TiDB or displayed in the dashboard. Port `465` uses SMTP over SSL; other ports use STARTTLS. Gmail requires an app password. SMTP configuration must be valid before emails can be sent; failed or unconfigured delivery is recorded in Email Logs.
+
+Booking requests remain pending until an administrator acts. A guest with an email address receives an acknowledgement. Configured administrators receive a request notification with expiring, single-use approve/reject links; opening a link does not change a booking, and the confirmation form requires a CSRF-protected POST. The raw action tokens are not stored in email logs. Changing booking status records an audit-history row and sends status notifications where configured. Rejection requires a reason. The existing `Confirmed` status remains supported for older rows.
+
+Contact and accommodation inquiries now retain optional email, subject, category and status. Administrators can mark an inquiry New, In Progress, Responded or Closed. Reports can be filtered by today, this week, this month, last month or a custom period, viewed in the dashboard, printed, exported to XLSX/PDF, or emailed to the configured administrator recipients. Report periods and the monthly trigger use `Africa/Nairobi`. Booking value is a snapshot of the listed nightly rate when a request is made; historical requests without a saved value remain unknown. This site has no payment ledger or total room inventory, so it does not report money actually received or an occupancy percentage. Check-in/out and booked-night totals describe approved/completed reservations and are not proof of actual occupancy. Delivery logs use deduplication and retry backoff; SMTP cannot guarantee exactly-once delivery if the mail server accepts a message just as the connection fails, so check the log before manually retrying an ambiguous delivery.
+
+### Backward-compatible database update
+No separate manual migration command is required. The existing `ensure_schema()` routine applies the additions in `schema.sql` and `database.py` the first time the web service or scheduled job connects after deployment. It adds booking value, inquiry fields and status support, plus tables for action tokens, status history, email delivery logs and monthly report runs; it preserves existing bookings, inquiries and settings. Historical booking values remain unknown, and past status changes cannot be reconstructed; the audit history starts with new requests and future status changes. Take a TiDB backup before deploying schema changes and ensure the database user has the required `ALTER`, `CREATE`, `INDEX` and data-write privileges. No live TiDB migration or SMTP delivery has been run from this development environment.
+
+### Render monthly report and retry job
+Create a separate Render **Cron Job** from the same repository and branch. Use the same build command as the web service, `pip install -r requirements.txt`, and set the command to:
+```text
+python scheduled_reports.py
+```
+Set its schedule to:
+```text
+*/5 * * * *
+```
+The script checks the Africa/Nairobi clock and sends the previous month's report during 08:00 on the first day; the five-minute cadence also retries due failed email deliveries and archives expired system/audit logs. Configure the Cron Job with the same TiDB connection variables and `DB_SSL_CA` Secret File as the web service, and also set the same `SECRET_KEY`, `SMTP_PASSWORD`, and optional `SMTP_TIMEOUT`. Admin SMTP host, sender, recipient, monthly-report and log-retention settings are read from the shared TiDB `site_settings` table. Expired records are moved transactionally to `system_logs_archive` and `audit_logs_archive` tables before removal from the active tables. Retention defaults to 90 days for each log type; a super administrator can change the values in Admin → System Health, or set 0 to retain active records indefinitely. Deploy the application before enabling the Cron Job so the schema is current.
+
+### AI assistant configuration
+To use the OpenAI API, add `AI_PROVIDER=OpenAI`, `AI_API_KEY` (from the OpenAI API dashboard), and `AI_MODEL` as Render environment variables. Never commit or enter the API key in the admin form. Open Admin → AI Settings, set the provider to `OpenAI`, enter the provider-supported model ID (or rely on `AI_MODEL`), and enable the assistant. For an OpenAI-compatible provider, set `AI_PROVIDER=OpenAI-compatible`, `AI_BASE_URL` to the provider's HTTPS API base URL, plus its API key and model. The AI integration uses the chat-completions API shape. Visitor message text and approved apartment/FAQ content are sent to the configured provider only when the assistant is enabled. Provider failures are logged and surfaced in the widget; the normal booking and contact pages remain available.
+
+### Admin roles
+Existing administrator accounts are migrated as `super_admin` to preserve current access. A super administrator can assign roles when creating or editing accounts:
+- `super_admin`: all administration, settings and account management.
+- `booking_manager`: booking and inquiry handling and reports.
+- `content_manager`: apartment listings, galleries, website content and FAQs.
+- `auditor`: read-only system/audit logs, system health and AI conversation metadata, with log exports.
+Route-level authorization is enforced server-side; hiding dashboard sections is not the security boundary. Only super administrators can change roles or log-retention settings.
+
+To run tests locally without sending real email:
+```powershell
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests -v
+python -m compileall -q app.py database.py email_service.py reporting.py scheduled_reports.py tests
+```
+
+## 9. SEO and Google indexing
 The public pages have page-specific titles/descriptions, canonical URLs, Open Graph/Twitter sharing metadata, JSON-LD for Organization, WebSite, LodgingBusiness, breadcrumbs and apartment listings, and a generated sitemap at `/sitemap.xml`. The robots file at `/robots.txt` links to that sitemap and excludes admin/API paths. Admin pages also return `noindex` directives. Apartment/gallery images use descriptive alt text, layout dimensions and Cloudinary automatic format/quality/size transformations. The website does not claim BedAndBreakfast status, hotel classification, prices, reviews or amenities beyond saved listing details. It has no separate apartment-detail URLs; apartments appear on the public listing/home pages.
 
 For Google Search Console:

@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}AI Settings | Lisa Apartments{% endblock %}
+{% block content %}
+<section class="admin-wrap">
+  <div class="admin-top"><div><span class="eyebrow">ASSISTANT CONFIGURATION</span><h1>AI settings</h1></div><a class="btn btn-outline-dark" href="{{ url_for('admin_dashboard') }}">Back to dashboard</a></div>
+  <p class="admin-panel-note">For OpenAI, set <code>AI_PROVIDER=OpenAI</code> and <code>AI_API_KEY</code> in Render. For an OpenAI-compatible service, set <code>AI_PROVIDER=OpenAI-compatible</code> and an HTTPS <code>AI_BASE_URL</code>. Set the model below or with <code>AI_MODEL</code>. API keys are never saved in TiDB or shown here. Visitor messages and the approved apartment/FAQ data are sent to the configured provider when the assistant is enabled.</p>
+  <form method="post" action="{{ url_for('admin_ai_settings') }}" class="settings-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label class="checkbox-label"><input type="checkbox" name="ai_enabled" {% if ai_settings.ai_enabled=='1' %}checked{% endif %}> Enable website AI assistant</label>
+    <div class="admin-edit-form">
+      <label>Assistant name<input name="ai_assistant_name" maxlength="150" value="{{ ai_settings.ai_assistant_name }}"></label>
+      <label>Provider<input name="ai_provider" maxlength="80" value="{{ ai_settings.ai_provider }}" placeholder="OpenAI or OpenAI-compatible"></label>
+      <label>Model<input name="ai_model" maxlength="150" value="{{ ai_settings.ai_model }}" placeholder="Provider model name"></label>
+      <label>Assistant tone<input name="ai_tone" maxlength="150" value="{{ ai_settings.ai_tone }}"></label>
+      <label>Escalation email<input name="ai_escalation_email" type="email" value="{{ ai_settings.ai_escalation_email }}"></label>
+      <label>Maximum conversation messages<input name="ai_max_conversation_messages" type="number" min="1" max="100" value="{{ ai_settings.ai_max_conversation_messages }}"></label>
+      <label class="admin-field-full">Welcome message<textarea name="ai_welcome_message" rows="2">{{ ai_settings.ai_welcome_message }}</textarea></label>
+      <label class="admin-field-full">Business description<textarea name="ai_business_description" rows="3">{{ ai_settings.ai_business_description }}</textarea></label>
+      <label class="admin-field-full">Accommodation information<textarea name="ai_accommodation_info" rows="3">{{ ai_settings.ai_accommodation_info }}</textarea></label>
+      <label class="admin-field-full">FAQs and policies<textarea name="ai_faqs" rows="4">{{ ai_settings.ai_faqs }}</textarea></label>
+      <label class="admin-field-full">Cancellation and booking policies<textarea name="ai_policies" rows="4">{{ ai_settings.ai_policies }}</textarea></label>
+    </div>
+    <p>AI API key: <strong>{{ 'configured in this process' if ai_api_key_configured else 'not configured' }}</strong></p>
+    <button class="btn btn-dark">Save AI settings</button>
+  </form>
+</section>
+{% endblock %}

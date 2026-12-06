@@ -105,6 +105,24 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.8a8.4 8.4 0 0 1-12.4 7.4L3 20.5l1.3-4.9a8.4 8.4 0 1 1 16.2-3.8Z"/><path d="M8.8 8.2c.2-.5.4-.5.7-.5h.5c.2 0 .4 0 .5.4l.7 1.7c.1.3.1.5-.1.7l-.5.6c-.2.2-.2.4 0 .7.2.4.8 1.2 1.7 1.7.7.4 1.1.5 1.4.4l.8-.9c.2-.2.4-.2.7-.1l1.6.8c.3.1.4.3.4.5 0 .3-.2 1.1-.7 1.5-.5.5-1.2.7-2 .6-.7-.1-1.7-.5-2.8-1.2-1.5-1-2.5-2.3-2.9-3-.4-.8-.8-1.9-.3-2.9Z"/></svg>
     </a>
   {% endif %}
+  {% if settings.ai_enabled == '1' %}
+  <aside class="ai-assistant" aria-label="AI customer assistant">
+    <button class="ai-launch" type="button" aria-expanded="false" aria-controls="ai-panel">
+      <span aria-hidden="true">✦</span><span>{{ settings.ai_assistant_name or 'Lisa Assistant' }}</span>
+    </button>
+    <section class="ai-panel" id="ai-panel" hidden>
+      <div class="ai-header"><div><strong>{{ settings.ai_assistant_name or 'Lisa Assistant' }}</strong><small>AI assistant · may make mistakes</small></div><button type="button" class="ai-close" aria-label="Close assistant">×</button></div>
+      <div class="ai-messages" aria-live="polite"></div>
+      <div class="ai-chips" aria-label="Suggested questions">
+        <button type="button" data-ai-message="What apartments are available?">Available apartments</button>
+        <button type="button" data-ai-message="How do I request a booking?">Request a booking</button>
+        <button type="button" data-ai-message="How can I contact the team?">Contact our team</button>
+      </div>
+      <form class="ai-form"><label class="sr-only" for="ai-input">Message the assistant</label><input id="ai-input" name="message" maxlength="600" autocomplete="off" placeholder="Ask about a stay..." required><button type="submit" aria-label="Send message">Send</button></form>
+      <button type="button" class="ai-reset">Reset conversation</button>
+    </section>
+  </aside>
+  {% endif %}
   <script src="{{ url_for('static', filename='js/site.js') }}" defer></script>
 </body>
 </html>

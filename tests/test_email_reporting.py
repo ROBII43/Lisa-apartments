@@ -1,0 +1,443 @@
+import os
+import unittest
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from unittest.mock import Mock, patch
+from zoneinfo import ZoneInfo
+
+import app as website
+import database
+import email_service
+from reporting import (
+    build_report,
+    create_pdf,
+    create_xlsx,
+    report_period,
+)
+
+
+class EmailServiceTests(unittest.TestCase):
+    def test_parse_recipients_deduplicates_and_rejects_invalid_addresses(self):
+        self.assertEqual(
+            email_service.parse_recipients(
+                "owner@example.com",
+                "OWNER@example.com; team@example.org",
+            ),
+            ["owner@example.com", "team@example.org"],
+        )
+        with self.assertRaises(ValueError):
+            email_service.parse_recipients("not-an-email", "")
+
+    def test_recipient_dedupe_keys_are_bounded_and_case_insensitive(self):
+        prefix = "booking:123:received"
+        first = website.recipient_dedupe_key(prefix, "Guest@Example.com")
+        second = website.recipient_dedupe_key(prefix, "guest@example.com")
+
+        self.assertEqual(first, second)
+        self.assertLessEqual(len(first), 255)
+        self.assertNotIn("@", first)
+
+    @patch.dict(os.environ, {"SMTP_PASSWORD": "test-password"})
+    @patch("email_service.ssl.create_default_context")
+    @patch("email_service.smtplib.SMTP")
+    def test_starttls_delivery_uses_configured_authentication(
+        self, smtp_factory, ssl_context
+    ):
+        smtp = Mock()
+        smtp.__enter__ = Mock(return_value=smtp)
+        smtp.__exit__ = Mock(return_value=False)
+        smtp_factory.return_value = smtp
+
+        email_service.send_email(
+            {
+                "smtp_host": "smtp.example.com",
+                "smtp_port": "587",
+                "smtp_username": "sender@example.com",
+                "sender_email": "sender@example.com",
+                "sender_name": "Lisa Apartments",
+            },
+            "guest@example.net",
+            "Test subject",
+            "<p>Message</p>",
+            "Message",
+        )
+
+        smtp_factory.assert_called_once_with(
+            "smtp.example.com",
+            587,
+            timeout=20,
+        )
+        smtp.starttls.assert_called_once_with(context=ssl_context.return_value)
+        smtp.login.assert_called_once_with("sender@example.com", "test-password")
+        smtp.send_message.assert_called_once()
+
+    @patch.dict(os.environ, {"SMTP_PASSWORD": ""})
+    def test_smtp_authentication_requires_environment_password(self):
+        with self.assertRaisesRegex(RuntimeError, "SMTP_PASSWORD"):
+            email_service.send_email(
+                {
+                    "smtp_host": "smtp.example.com",
+                    "smtp_port": "587",
+                    "smtp_username": "sender@example.com",
+                    "sender_email": "sender@example.com",
+                },
+                "guest@example.net",
+                "Test subject",
+                "<p>Message</p>",
+                "Message",
+            )
+
+
+class ReportingTests(unittest.TestCase):
+    @patch("database.mysql.connector.connect")
+    def test_database_connections_use_utc_session_time(self, connect):
+        connection = Mock()
+        cursor = Mock()
+        connection.cursor.return_value = cursor
+        connect.return_value = connection
+
+        self.assertIs(database._connect({"host": "db.example"}), connection)
+
+        cursor.execute.assert_called_once_with("SET time_zone = '+00:00'")
+        cursor.close.assert_called_once()
+
+    def test_custom_report_period_validates_order_and_maximum_range(self):
+        self.assertEqual(
+            report_period("custom", "2026-02-01", "2026-02-28"),
+            (date(2026, 2, 1), date(2026, 2, 28)),
+        )
+        with self.assertRaises(ValueError):
+            report_period("custom", "2026-02-02", "2026-02-01")
+        with self.assertRaises(ValueError):
+            report_period("custom", "2025-01-01", "2026-01-03")
+
+    def test_stay_metrics_include_confirmed_bookings_created_before_period(self):
+        bookings = [
+            {
+                "booking_reference": "LISA-FEB",
+                "guest_name": "Guest",
+                "guest_email": None,
+                "guest_phone": "0700000000",
+                "apartment_name": "Garden Suite",
+                "check_in": date(2026, 2, 8),
+                "check_out": date(2026, 2, 10),
+                "guests": 2,
+                "status": "Pending",
+                "booking_value": Decimal("300.00"),
+                "created_at": datetime(2026, 2, 2),
+            }
+        ]
+        enquiries = [
+            {"status": "New", "name": "Guest", "email": None, "phone": "0700000000"}
+        ]
+        stay_bookings = [
+            {
+                "status": "Confirmed",
+                "check_in": date(2026, 2, 1),
+                "check_out": date(2026, 2, 3),
+            },
+            {
+                "status": "Completed",
+                "check_in": date(2026, 1, 30),
+                "check_out": date(2026, 2, 1),
+            },
+        ]
+
+        report = build_report(
+            bookings,
+            enquiries,
+            date(2026, 2, 1),
+            date(2026, 2, 28),
+            stay_bookings,
+        )
+
+        self.assertEqual(report["total_bookings"], 1)
+        self.assertEqual(report["status_counts"]["Pending"], 1)
+        self.assertEqual(report["check_ins"], 1)
+        self.assertEqual(report["check_outs"], 2)
+        self.assertEqual(report["occupied_room_nights"], 2)
+        self.assertEqual(report["booking_value"], Decimal("300.00"))
+        self.assertEqual(report["approved_booking_value"], Decimal("0"))
+        self.assertIsNone(report["actual_payments_received"])
+        self.assertIsNone(report["occupancy_rate"])
+
+    def test_exports_are_valid_and_spreadsheet_formulas_are_neutralized(self):
+        report = build_report(
+            [
+                {
+                    "booking_reference": "LISA-001",
+                    "guest_name": " =HYPERLINK(\"https://example.com\")",
+                    "guest_email": None,
+                    "guest_phone": "0700000000",
+                    "apartment_name": "Garden Suite",
+                    "check_in": date(2026, 2, 8),
+                    "check_out": date(2026, 2, 10),
+                    "guests": 2,
+                    "status": "Pending",
+                    "booking_value": Decimal("300.00"),
+                    "created_at": datetime(2026, 2, 2),
+                }
+            ],
+            [],
+            date(2026, 2, 1),
+            date(2026, 2, 28),
+        )
+
+        workbook_bytes = create_xlsx(report)
+        pdf_bytes = create_pdf(report)
+
+        from openpyxl import load_workbook
+        from io import BytesIO
+
+        workbook = load_workbook(BytesIO(workbook_bytes), data_only=True)
+        self.assertEqual(
+            workbook["Bookings"]["B2"].value,
+            "' =HYPERLINK(\"https://example.com\")",
+        )
+        self.assertEqual(
+            workbook.sheetnames,
+            ["Summary", "Bookings", "Apartments", "Inquiries", "Trends"],
+        )
+        self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
+
+
+class BookingActionEmailTests(unittest.TestCase):
+    class ActionCursor:
+        def __init__(self, token_record, booking):
+            self.token_record = token_record
+            self.booking = booking
+            self.result = None
+            self.rowcount = 0
+            self.executed = []
+
+        def execute(self, query, params=None):
+            self.executed.append((query, params))
+            if (
+                "SELECT id, booking_id FROM booking_action_tokens" in query
+            ):
+                self.result = {
+                    "id": self.token_record["id"],
+                    "booking_id": self.token_record["booking_id"],
+                }
+            if "SELECT id, booking_id, action, expires_at" in query:
+                self.result = self.token_record
+            elif "SELECT b.*, a.name AS apartment_name" in query:
+                self.result = self.booking
+            elif "UPDATE bookings SET status=" in query:
+                self.rowcount = 1
+
+        def fetchone(self):
+            return self.result
+
+        def fetchall(self):
+            return []
+
+        def close(self):
+            pass
+
+    class ActionConnection:
+        def __init__(self, token_record, booking):
+            self.cursor_instance = BookingActionEmailTests.ActionCursor(
+                token_record,
+                booking,
+            )
+            self.committed = False
+            self.rolled_back = False
+
+        def cursor(self, **_kwargs):
+            return self.cursor_instance
+
+        def start_transaction(self):
+            pass
+
+        def commit(self):
+            self.committed = True
+
+        def rollback(self):
+            self.rolled_back = True
+
+        def close(self):
+            pass
+
+    def setUp(self):
+        self.token = "A" * 43
+        self.booking = {
+            "id": 8,
+            "booking_reference": "LISA-0008",
+            "guest_name": "Guest",
+            "guest_phone": "0700000000",
+            "guest_email": "guest@example.net",
+            "check_in": date(2026, 2, 1),
+            "check_out": date(2026, 2, 3),
+            "guests": 2,
+            "status": "Pending",
+            "booking_value": Decimal("300.00"),
+            "notes": None,
+            "created_at": datetime(2026, 1, 1),
+            "apartment_name": "Garden Suite",
+        }
+
+    def action_connection(self, consumed_at=None, expires_at=None):
+        record = {
+            "id": 1,
+            "booking_id": 8,
+            "action": "approve",
+            "expires_at": expires_at or (
+                datetime.now(timezone.utc).replace(tzinfo=None)
+                + timedelta(hours=1)
+            ),
+            "consumed_at": consumed_at,
+        }
+        return self.ActionConnection(record, self.booking.copy())
+
+    def test_action_tokens_are_not_persisted_in_email_log_content(self):
+        booking = {
+            "id": 8,
+            "booking_reference": "LISA-0008",
+            "guest_name": "Guest",
+            "guest_phone": "0700000000",
+            "guest_email": "guest@example.net",
+            "apartment_name": "Garden Suite",
+            "check_in": date(2026, 2, 1),
+            "check_out": date(2026, 2, 3),
+            "guests": 2,
+            "booking_value": Decimal("300.00"),
+            "status": "Pending",
+            "notes": None,
+            "created_at": datetime(2026, 1, 1),
+        }
+        tokens = {"approve": "approve-secret-token", "reject": "reject-secret-token"}
+        with website.app.test_request_context("/"), patch.object(
+            website,
+            "email_logo_url",
+            return_value="",
+        ):
+            with patch.dict(os.environ, {"PUBLIC_SITE_URL": "https://example.com"}):
+                message = website.booking_admin_message(booking, tokens)
+
+        self.assertIn("approve-secret-token", message["html"])
+        self.assertIn("reject-secret-token", message["text"])
+        self.assertNotIn("approve-secret-token", message["stored_html"])
+        self.assertNotIn("reject-secret-token", message["stored_text"])
+
+    def test_booking_notifications_pass_only_safe_bodies_to_delivery_logs(self):
+        tokens = {"approve": "approve-secret-token", "reject": "reject-secret-token"}
+        with website.app.test_request_context("/"), patch.dict(
+            os.environ,
+            {"PUBLIC_SITE_URL": "https://example.com"},
+        ), patch.object(website, "email_logo_url", return_value=""), patch.object(
+            website,
+            "admin_notification_recipients",
+            return_value=["admin@example.com"],
+        ), patch.object(website, "deliver_logged_email") as deliver:
+            website.send_booking_admin_notification({}, self.booking, tokens)
+
+        self.assertIn("approve-secret-token", deliver.call_args.args[3])
+        self.assertNotIn(
+            "approve-secret-token",
+            deliver.call_args.kwargs["stored_html_body"],
+        )
+        self.assertNotIn(
+            "reject-secret-token",
+            deliver.call_args.kwargs["stored_text_body"],
+        )
+
+    def test_booking_approval_is_post_only_single_use_and_csrf_protected(self):
+        connection = self.action_connection()
+        client = website.app.test_client()
+        with client.session_transaction() as session:
+            session["_csrf_token"] = "csrf-test"
+
+        with patch.object(website, "db", return_value=connection), patch.object(
+            website,
+            "load_email_settings",
+            return_value={},
+        ), patch.object(website, "notify_booking_status_change"):
+            response = client.post(
+                f"/booking-action/{self.token}",
+                data={"csrf_token": "csrf-test"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(connection.committed)
+        self.assertTrue(
+            any(
+                "UPDATE booking_action_tokens SET consumed_at" in query
+                for query, _params in connection.cursor_instance.executed
+            )
+        )
+
+        rejected_connection = self.action_connection(
+            consumed_at=datetime.now(timezone.utc).replace(tzinfo=None)
+        )
+        with patch.object(website, "db", return_value=rejected_connection):
+            replay = client.post(
+                f"/booking-action/{self.token}",
+                data={"csrf_token": "csrf-test"},
+            )
+        self.assertEqual(replay.status_code, 410)
+        self.assertFalse(rejected_connection.committed)
+
+        csrf_failure = client.post(f"/booking-action/{self.token}")
+        self.assertEqual(csrf_failure.status_code, 400)
+
+    def test_booking_status_transitions_keep_legacy_confirmed_and_are_terminal(self):
+        self.assertIn("Approved", website.allowed_booking_transitions("Pending"))
+        self.assertNotIn("Pending", website.allowed_booking_transitions("Approved"))
+        self.assertIn("Completed", website.allowed_booking_transitions("Confirmed"))
+        self.assertEqual(website.allowed_booking_transitions("Rejected"), ())
+
+    def test_booking_action_pages_do_not_allow_referrer_leakage(self):
+        response = website.app.test_client().get("/booking-action/short")
+        admin_response = website.app.test_client().get("/admin")
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.headers["Referrer-Policy"], "no-referrer")
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertIn("noindex", admin_response.headers["X-Robots-Tag"])
+        self.assertEqual(admin_response.headers["Cache-Control"], "no-store")
+
+
+class ScheduledReportTests(unittest.TestCase):
+    def test_monthly_period_uses_previous_calendar_month(self):
+        now = datetime(2026, 3, 1, 8, 0, tzinfo=ZoneInfo("Africa/Nairobi"))
+
+        self.assertEqual(
+            website.previous_month_period(now),
+            (date(2026, 2, 1), date(2026, 2, 28)),
+        )
+
+    @patch.object(website, "record_system_log")
+    @patch.object(website, "retry_pending_email_deliveries", return_value=2)
+    @patch.object(
+        website,
+        "archive_expired_logs",
+        return_value={"system_logs": 3, "audit_logs": 1},
+    )
+    @patch.object(website, "send_monthly_report", return_value=True)
+    def test_scheduler_triggers_once_per_run_during_local_morning_window(
+        self,
+        send_monthly_report,
+        archive_expired_logs,
+        retry_deliveries,
+        record_system_log,
+    ):
+        now = datetime(2026, 3, 1, 8, 5, tzinfo=ZoneInfo("Africa/Nairobi"))
+
+        result = website.run_scheduled_tasks(now)
+
+        self.assertEqual(
+            result,
+            {
+                "retried": 2,
+                "monthly_sent": True,
+                "archived": {"system_logs": 3, "audit_logs": 1},
+            },
+        )
+        send_monthly_report.assert_called_once_with(date(2026, 2, 1), date(2026, 2, 28))
+        retry_deliveries.assert_called_once_with()
+        archive_expired_logs.assert_called_once_with(now)
+
+
+if __name__ == "__main__":
+    unittest.main()

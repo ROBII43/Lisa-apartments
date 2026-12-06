@@ -28,6 +28,41 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
+  document.querySelectorAll(".inline-form").forEach((form) => {
+    const status = form.querySelector('select[name="status"]');
+    const reason = form.querySelector('input[name="reason"]');
+    if (!status || !reason) return;
+    const updateReasonRequirement = () => {
+      reason.required = status.value === "Rejected";
+    };
+    status.addEventListener("change", updateReasonRequirement);
+    updateReasonRequirement();
+  });
+
+  const reportSearch = document.querySelector("[data-report-search]");
+  const reportTable = document.querySelector("[data-report-table]");
+  if (reportSearch && reportTable) {
+    reportSearch.addEventListener("input", () => {
+      const query = reportSearch.value.trim().toLowerCase();
+      reportTable.querySelectorAll("tbody tr").forEach((row) => {
+        row.hidden = !row.textContent.toLowerCase().includes(query);
+      });
+    });
+  }
+
+  const reportFilter = document.querySelector(".report-filter-form");
+  if (reportFilter) {
+    const period = reportFilter.querySelector('select[name="period"]');
+    const dates = reportFilter.querySelectorAll('input[type="date"]');
+    const updateDateRequirement = () => {
+      dates.forEach((input) => {
+        input.required = period.value === "custom";
+      });
+    };
+    period.addEventListener("change", updateDateRequirement);
+    updateDateRequirement();
+  }
+
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   document.querySelectorAll("[data-carousel]").forEach((carousel) => {
     const slides = Array.from(carousel.querySelectorAll(".carousel-slide"));
@@ -161,4 +196,94 @@ document.addEventListener("DOMContentLoaded", () => {
     checkOut.addEventListener("change", checkAvailability);
     apartmentSelect.addEventListener("change", checkAvailability);
   }
+});
+
+document.addEventListener("DOMContentLoaded", () => {
+  const assistant = document.querySelector(".ai-assistant");
+  if (!assistant) return;
+  const launch = assistant.querySelector(".ai-launch");
+  const panel = assistant.querySelector(".ai-panel");
+  const close = assistant.querySelector(".ai-close");
+  const form = assistant.querySelector(".ai-form");
+  const input = assistant.querySelector("#ai-input");
+  const messages = assistant.querySelector(".ai-messages");
+  const reset = assistant.querySelector(".ai-reset");
+  let conversationId = sessionStorage.getItem("lisaAiConversation") || "";
+
+  const appendMessage = (role, text, actions) => {
+    const item = document.createElement("div");
+    item.className = `ai-message ai-message-${role}`;
+    item.textContent = text;
+    messages.appendChild(item);
+    if (actions && role === "assistant") {
+      const actionRow = document.createElement("div");
+      actionRow.className = "ai-actions";
+      actions.slice(0, 3).forEach((action) => {
+        const link = document.createElement("a");
+        link.href = action.url;
+        link.textContent = action.label;
+        actionRow.appendChild(link);
+      });
+      messages.appendChild(actionRow);
+    }
+    messages.scrollTop = messages.scrollHeight;
+  };
+
+  const welcome = assistant.querySelector(".ai-header strong")?.textContent || "Lisa Assistant";
+  if (!messages.childElementCount) {
+    appendMessage("assistant", "Hello! I’m here to help you find the right apartment and prepare a stay request.");
+  }
+
+  launch.addEventListener("click", () => {
+    const open = panel.hidden;
+    panel.hidden = !open;
+    launch.setAttribute("aria-expanded", String(open));
+    if (open) input.focus();
+  });
+  close.addEventListener("click", () => {
+    panel.hidden = true;
+    launch.setAttribute("aria-expanded", "false");
+  });
+  reset.addEventListener("click", () => {
+    conversationId = "";
+    sessionStorage.removeItem("lisaAiConversation");
+    messages.replaceChildren();
+    appendMessage("assistant", "Conversation reset. How can I help with your stay?");
+  });
+  assistant.querySelectorAll("[data-ai-message]").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      input.value = chip.dataset.aiMessage;
+      form.requestSubmit();
+    });
+  });
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const message = input.value.trim();
+    if (!message) return;
+    input.value = "";
+    appendMessage("customer", message);
+    const typing = document.createElement("div");
+    typing.className = "ai-typing";
+    typing.textContent = "Lisa Assistant is typing...";
+    messages.appendChild(typing);
+    try {
+      const response = await fetch("/api/ai/chat", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({message, conversation_id: conversationId}),
+      });
+      const data = await response.json();
+      typing.remove();
+      if (!response.ok) throw new Error(data.error || "Unable to contact the assistant.");
+      if (data.conversation_id) {
+        conversationId = data.conversation_id;
+        sessionStorage.setItem("lisaAiConversation", conversationId);
+      }
+      appendMessage("assistant", data.reply, data.actions || []);
+    } catch (error) {
+      typing.remove();
+      appendMessage("assistant", error.message + " You can also use the contact form.");
+    }
+  });
 });

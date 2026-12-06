@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}System Health | Lisa Apartments{% endblock %}
+{% block content %}
+<section class="admin-wrap">
+  <div class="admin-top"><div><span class="eyebrow">MONITORING</span><h1>System health</h1></div><a class="btn btn-outline-dark" href="{{ url_for('admin_dashboard') }}">Back to dashboard</a></div>
+  <div class="stats">{% for name,(status,detail) in health.items() %}<div><span>{{ name }}</span><strong>{{ status|title }}</strong><small>{{ detail }}</small></div>{% endfor %}</div>
+  <div class="stats"><div><span>Application uptime</span><strong>{{ (uptime_seconds // 3600) }}h {{ ((uptime_seconds % 3600) // 60) }}m</strong></div><div><span>Failed email count</span><strong>{{ failed_emails }}</strong></div><div><span>Pending email retries</span><strong>{{ pending_emails }}</strong></div></div>
+  {% if session.admin_role == 'super_admin' %}
+  <section class="admin-panel">
+    <div class="admin-panel-heading"><h2>Log retention and archive</h2></div>
+    <p class="admin-panel-note">Expired records are copied to append-only archive tables in TiDB before removal from active log tables. The Render Cron Job applies these settings. Set 0 to retain active records indefinitely.</p>
+    <form method="post" action="{{ url_for('update_log_retention') }}" class="admin-edit-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>System log retention (days)<input type="number" name="system_log_retention_days" min="0" max="36500" value="{{ log_retention.system_log_retention_days }}" required></label>
+      <label>Audit log retention (days)<input type="number" name="audit_log_retention_days" min="0" max="36500" value="{{ log_retention.audit_log_retention_days }}" required></label>
+      <button class="small-btn">Save retention settings</button>
+    </form>
+  </section>
+  {% endif %}
+  <section class="admin-panel"><div class="admin-panel-heading"><h2>Recent critical errors</h2></div>{% for log in critical_errors %}<p><strong>{{ log.created_at }}</strong> · {{ log.event }} · {{ log.description or '—' }}</p>{% else %}<p>No recent critical errors.</p>{% endfor %}</section>
+  <section class="admin-panel"><div class="admin-panel-heading"><h2>Recent security events</h2></div>{% for log in security_events %}<p><strong>{{ log.created_at }}</strong> · {{ log.event }}</p>{% else %}<p>No recent security events.</p>{% endfor %}</section>
+</section>
+{% endblock %}
