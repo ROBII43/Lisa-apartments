@@ -339,7 +339,9 @@ document.addEventListener("DOMContentLoaded", () => {
       appendMessage("assistant", data.reply, data.actions || []);
     } catch (error) {
       typing.remove();
-      appendMessage("assistant", error.message + " You can also use the contact form.");
+      const errorMessage = error instanceof Error ? error.message : "Unable to contact the assistant.";
+      const contactTip = /contact form/i.test(errorMessage) ? "" : " You can also use the contact form.";
+      appendMessage("assistant", errorMessage + contactTip);
     } finally {
       sending = false;
       sendButton.disabled = false;
