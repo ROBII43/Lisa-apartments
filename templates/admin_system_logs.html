@@ -11,7 +11,7 @@
   </form>
   <p><a class="small-btn" href="{{ url_for('export_system_logs_csv') }}">Export CSV</a> <a class="small-btn" href="{{ url_for('export_system_logs_xlsx') }}">Export Excel</a></p>
   <div class="table-scroll"><table><thead><tr><th>Time</th><th>Level</th><th>Category</th><th>Event</th><th>Status</th><th>Details</th></tr></thead><tbody>
-    {% for log in logs %}<tr><td>{{ log.created_at }}</td><td><span class="status">{{ log.level }}</span></td><td>{{ log.category }}</td><td>{{ log.event }}</td><td>{{ 'Success' if log.success_status else 'Failure' }}</td><td>{{ log.description or log.error_details or '—' }}</td></tr>
+    {% for log in logs %}<tr><td>{{ log.created_at }}</td><td><span class="status">{{ log.level }}</span></td><td>{{ log.category }}</td><td>{{ log.event }}</td><td>{{ 'Success' if log.success_status else 'Failure' }}</td><td>{{ log.description or '—' }}{% if log.error_details %}<br><strong>Error details:</strong> {{ log.error_details }}{% endif %}</td></tr>
     {% else %}<tr><td colspan="6" class="table-empty">No system log entries.</td></tr>{% endfor %}
   </tbody></table></div>
   <p>Page {{ page }} of {{ pages }} · {{ total }} records</p>
