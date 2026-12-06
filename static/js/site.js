@@ -208,7 +208,30 @@ document.addEventListener("DOMContentLoaded", () => {
   const input = assistant.querySelector("#ai-input");
   const messages = assistant.querySelector(".ai-messages");
   const reset = assistant.querySelector(".ai-reset");
-  let conversationId = sessionStorage.getItem("lisaAiConversation") || "";
+  const conversationStorage = {
+    get() {
+      try {
+        return window.sessionStorage.getItem("lisaAiConversation") || "";
+      } catch {
+        return "";
+      }
+    },
+    set(value) {
+      try {
+        window.sessionStorage.setItem("lisaAiConversation", value);
+      } catch {
+        // Conversation persistence is optional; browser privacy settings may block storage.
+      }
+    },
+    clear() {
+      try {
+        window.sessionStorage.removeItem("lisaAiConversation");
+      } catch {
+        // Conversation persistence is optional; browser privacy settings may block storage.
+      }
+    },
+  };
+  let conversationId = conversationStorage.get();
 
   const appendMessage = (role, text, actions) => {
     const item = document.createElement("div");
@@ -246,7 +269,7 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   reset.addEventListener("click", () => {
     conversationId = "";
-    sessionStorage.removeItem("lisaAiConversation");
+    conversationStorage.clear();
     messages.replaceChildren();
     appendMessage("assistant", "Conversation reset. How can I help with your stay?");
   });
@@ -278,7 +301,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!response.ok) throw new Error(data.error || "Unable to contact the assistant.");
       if (data.conversation_id) {
         conversationId = data.conversation_id;
-        sessionStorage.setItem("lisaAiConversation", conversationId);
+        conversationStorage.set(conversationId);
       }
       appendMessage("assistant", data.reply, data.actions || []);
     } catch (error) {

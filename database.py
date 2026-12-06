@@ -13,12 +13,19 @@ _schema_ready = False
 _schema_lock = Lock()
 
 
+def _fetch_all(cursor):
+    if hasattr(cursor, "fetchall"):
+        return cursor.fetchall()
+    row = cursor.fetchone()
+    return [row] if row is not None else []
+
+
 def _column_exists(cursor, table, column):
     cursor.execute(
         f"SHOW COLUMNS FROM `{table}` LIKE %s",
         (column,),
     )
-    return cursor.fetchone() is not None
+    return bool(_fetch_all(cursor))
 
 
 def _add_column_if_missing(cursor, table, column, definition):
@@ -39,7 +46,7 @@ def _create_unique_index_if_missing(cursor, table, index_name, column):
         "WHERE Column_name=%s AND Non_unique=0",
         (column,),
     )
-    if cursor.fetchone() is not None:
+    if _fetch_all(cursor):
         return
     try:
         cursor.execute(
@@ -51,7 +58,7 @@ def _create_unique_index_if_missing(cursor, table, index_name, column):
             "WHERE Column_name=%s AND Non_unique=0",
             (column,),
         )
-        if exc.errno != 1061 or cursor.fetchone() is None:
+        if exc.errno != 1061 or not _fetch_all(cursor):
             raise
 
 
@@ -60,7 +67,7 @@ def _create_index_if_missing(cursor, table, index_name, columns):
         "SHOW INDEX FROM `{}` WHERE Key_name=%s".format(table),
         (index_name,),
     )
-    if cursor.fetchone() is not None:
+    if _fetch_all(cursor):
         return
     quoted_columns = ", ".join(f"`{column}`" for column in columns)
     try:
@@ -72,7 +79,7 @@ def _create_index_if_missing(cursor, table, index_name, columns):
             "SHOW INDEX FROM `{}` WHERE Key_name=%s".format(table),
             (index_name,),
         )
-        if exc.errno != 1061 or cursor.fetchone() is None:
+        if exc.errno != 1061 or not _fetch_all(cursor):
             raise
 
 
@@ -133,7 +140,7 @@ def _ensure_schema_locked():
         return
 
     connection = _connect(_connection_config(include_database=False))
-    cursor = connection.cursor()
+    cursor = connection.cursor(buffered=True)
 
     try:
         database_name = _database_name()
