@@ -55,6 +55,27 @@ def _create_unique_index_if_missing(cursor, table, index_name, column):
             raise
 
 
+def _create_index_if_missing(cursor, table, index_name, columns):
+    cursor.execute(
+        "SHOW INDEX FROM `{}` WHERE Key_name=%s".format(table),
+        (index_name,),
+    )
+    if cursor.fetchone() is not None:
+        return
+    quoted_columns = ", ".join(f"`{column}`" for column in columns)
+    try:
+        cursor.execute(
+            f"CREATE INDEX `{index_name}` ON `{table}` ({quoted_columns})"
+        )
+    except mysql.connector.Error as exc:
+        cursor.execute(
+            "SHOW INDEX FROM `{}` WHERE Key_name=%s".format(table),
+            (index_name,),
+        )
+        if exc.errno != 1061 or cursor.fetchone() is None:
+            raise
+
+
 def _database_name():
     name = os.getenv("DB_NAME", "lisa_apartments")
     if not re.fullmatch(r"[A-Za-z0-9_]+", name):
@@ -246,6 +267,9 @@ def _ensure_schema_locked():
         for column, definition in (
             ("provider", "VARCHAR(30) NOT NULL DEFAULT 'smtp'"),
             ("provider_message_id", "VARCHAR(255) NULL"),
+            ("http_status_code", "SMALLINT UNSIGNED NULL"),
+            ("delivery_status", "VARCHAR(40) NULL"),
+            ("delivered_at", "DATETIME NULL"),
         ):
             _add_column_if_missing(
                 cursor,
@@ -253,6 +277,12 @@ def _ensure_schema_locked():
                 column,
                 definition,
             )
+        _create_index_if_missing(
+            cursor,
+            "email_logs",
+            "idx_email_logs_provider_message",
+            ("provider", "provider_message_id"),
+        )
 
         cursor.execute(
             "INSERT IGNORE INTO site_settings "

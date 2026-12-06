@@ -115,17 +115,22 @@ def consume_flash_messages():
 
 
 DEFAULT_EMAIL_SETTINGS = {
-    "provider": os.getenv("EMAIL_PROVIDER", "smtp").strip().lower(),
+    "provider": os.getenv("EMAIL_PROVIDER", "brevo").strip().lower(),
     "email_enabled": "1",
     "primary_recipient": "",
     "additional_recipients": "",
+    "reply_to_email": "",
     "smtp_host": os.getenv("SMTP_HOST", ""),
     "smtp_port": os.getenv("SMTP_PORT", "587"),
     "smtp_encryption": os.getenv("SMTP_ENCRYPTION", "starttls").strip().lower(),
     "smtp_username": os.getenv("SMTP_USERNAME", ""),
     "sender_email": os.getenv(
-        "RESEND_FROM_EMAIL"
-        if os.getenv("EMAIL_PROVIDER", "smtp").strip().lower() == "resend"
+        "BREVO_SENDER_EMAIL"
+        if os.getenv("EMAIL_PROVIDER", "brevo").strip().lower() == "brevo"
+        else "RESEND_FROM_EMAIL"
+        if os.getenv("EMAIL_PROVIDER", "brevo").strip().lower() == "resend"
+        else "GMAIL_SENDER_EMAIL"
+        if os.getenv("EMAIL_PROVIDER", "brevo").strip().lower() == "gmail"
         else "SMTP_SENDER_EMAIL",
         "",
     ),
@@ -138,7 +143,19 @@ DEFAULT_EMAIL_SETTINGS = {
 
 EMAIL_SETTING_KEYS = tuple(DEFAULT_EMAIL_SETTINGS)
 RESEND_API_KEY_SETTING = "email_resend_api_key_encrypted"
+BREVO_API_KEY_SETTING = "email_brevo_api_key_encrypted"
 SMTP_PASSWORD_SETTING = "email_smtp_password_encrypted"
+GMAIL_CLIENT_ID_SETTING = "email_gmail_client_id_encrypted"
+GMAIL_CLIENT_SECRET_SETTING = "email_gmail_client_secret_encrypted"
+GMAIL_REFRESH_TOKEN_SETTING = "email_gmail_refresh_token_encrypted"
+EMAIL_CREDENTIAL_SETTING_KEYS = {
+    BREVO_API_KEY_SETTING,
+    RESEND_API_KEY_SETTING,
+    SMTP_PASSWORD_SETTING,
+    GMAIL_CLIENT_ID_SETTING,
+    GMAIL_CLIENT_SECRET_SETTING,
+    GMAIL_REFRESH_TOKEN_SETTING,
+}
 REPORT_TIMEZONE = ZoneInfo("Africa/Nairobi")
 ADMIN_ROLES = {
     "super_admin": "Super administrator",
@@ -490,8 +507,12 @@ def load_email_settings(connection=None):
     cursor = connection.cursor()
     try:
         keys = tuple(f"email_{key}" for key in EMAIL_SETTING_KEYS) + (
+            BREVO_API_KEY_SETTING,
             RESEND_API_KEY_SETTING,
             SMTP_PASSWORD_SETTING,
+            GMAIL_CLIENT_ID_SETTING,
+            GMAIL_CLIENT_SECRET_SETTING,
+            GMAIL_REFRESH_TOKEN_SETTING,
         )
         placeholders = ",".join(["%s"] * len(keys))
         cursor.execute(
@@ -505,22 +526,42 @@ def load_email_settings(connection=None):
             {
                 key.removeprefix("email_"): value
                 for key, value in stored_values.items()
-                if key != RESEND_API_KEY_SETTING
+                if key not in EMAIL_CREDENTIAL_SETTING_KEYS
             }
         )
         if not values.get("sender_email"):
             sender_environment_key = (
-                "RESEND_FROM_EMAIL"
+                "BREVO_SENDER_EMAIL"
+                if values.get("provider") == "brevo"
+                else "RESEND_FROM_EMAIL"
                 if values.get("provider") == "resend"
+                else "GMAIL_SENDER_EMAIL"
+                if values.get("provider") == "gmail"
                 else "SMTP_SENDER_EMAIL"
             )
             values["sender_email"] = os.getenv(sender_environment_key, "")
+        values["_brevo_api_key_encrypted"] = stored_values.get(
+            BREVO_API_KEY_SETTING,
+            "",
+        )
         values["_resend_api_key_encrypted"] = stored_values.get(
             RESEND_API_KEY_SETTING,
             "",
         )
         values["_smtp_password_encrypted"] = stored_values.get(
             SMTP_PASSWORD_SETTING,
+            "",
+        )
+        values["_gmail_client_id_encrypted"] = stored_values.get(
+            GMAIL_CLIENT_ID_SETTING,
+            "",
+        )
+        values["_gmail_client_secret_encrypted"] = stored_values.get(
+            GMAIL_CLIENT_SECRET_SETTING,
+            "",
+        )
+        values["_gmail_refresh_token_encrypted"] = stored_values.get(
+            GMAIL_REFRESH_TOKEN_SETTING,
             "",
         )
         return values
@@ -646,7 +687,7 @@ def deliver_logged_email(
         attempt = log_entry["attempts"] + 1
         timeout_value = (
             os.getenv("EMAIL_TIMEOUT", os.getenv("SMTP_TIMEOUT", "20"))
-            if provider == "resend"
+            if provider in {"resend", "gmail", "brevo"}
             else os.getenv("SMTP_TIMEOUT", "20")
         )
         try:
@@ -656,6 +697,7 @@ def deliver_logged_email(
         claim_until = now + timedelta(seconds=max(60, delivery_timeout + 30))
         cursor.execute(
             """UPDATE email_logs SET provider=%s, provider_message_id=NULL,
+            http_status_code=NULL, delivery_status=NULL, delivered_at=NULL,
             status='Pending Retry', attempts=%s, next_attempt_at=%s
             WHERE id=%s""",
             (provider, attempt, claim_until, log_entry["id"]),
@@ -674,13 +716,21 @@ def deliver_logged_email(
             html_body,
             text_body,
             attachments,
+            idempotency_key=dedupe_key,
+            validate_sender=(provider == "brevo" and category == "test_email"),
         )
     except (EmailDeliveryError, RuntimeError, ValueError) as exc:
-        next_status = (
-            "Pending Retry"
-            if attempt < app.config["EMAIL_MAX_ATTEMPTS"]
-            else "Failed"
+        permanent_brevo_error = provider == "brevo" and (
+            not isinstance(exc, EmailDeliveryError)
+            or getattr(exc, "delivery_status", None)
+            in {"rejected", "sender_unverified", "unknown", "accepted"}
+            or getattr(exc, "http_status_code", None) in {400, 401, 402, 403}
         )
+        retryable = (
+            attempt < app.config["EMAIL_MAX_ATTEMPTS"]
+            and not permanent_brevo_error
+        )
+        next_status = "Pending Retry" if retryable else "Failed"
         retry_delay = min(5 * (2 ** max(0, attempt - 1)), 360)
         next_attempt = (
             utc_now_naive() + timedelta(minutes=retry_delay)
@@ -692,10 +742,16 @@ def deliver_logged_email(
         try:
             cursor.execute(
                 """UPDATE email_logs SET provider=%s, status=%s,
+                http_status_code=%s, delivery_status=%s,
                 next_attempt_at=%s, last_error=%s WHERE id=%s""",
                 (
                     provider,
                     next_status,
+                    getattr(exc, "http_status_code", None),
+                    (
+                        getattr(exc, "delivery_status", None)
+                        or ("unknown" if provider == "brevo" else None)
+                    ),
                     next_attempt,
                     str(exc)[:2000],
                     email_log_id,
@@ -717,11 +773,14 @@ def deliver_logged_email(
     try:
         cursor.execute(
             """UPDATE email_logs SET provider=%s, provider_message_id=%s,
+            http_status_code=%s, delivery_status=%s, delivered_at=NULL,
             status='Sent', sent_at=%s, next_attempt_at=NULL,
             last_error=NULL WHERE id=%s""",
             (
                 delivery_result.provider,
                 delivery_result.provider_message_id,
+                delivery_result.http_status_code,
+                delivery_result.delivery_status,
                 utc_now_naive(),
                 email_log_id,
             ),
@@ -1734,7 +1793,7 @@ def csrf_token():
 @app.before_request
 def protect_post_requests():
     request.correlation_id = uuid.uuid4().hex
-    if request.path == "/api/ai/chat":
+    if request.path in {"/api/ai/chat", "/webhooks/brevo"}:
         return None
     if request.method == "POST":
         expected = session.get("_csrf_token", "")
@@ -3381,12 +3440,23 @@ def admin_system_health():
         "warning" if ai_settings["ai_enabled"] == "1" and ai_configured
         else "not configured"
     )
-    if email_settings.get("provider") == "resend":
+    if email_settings.get("provider") == "brevo":
+        email_configured = bool(
+            email_settings.get("_brevo_api_key_encrypted")
+        ) and valid_email(email_settings.get("sender_email"))
+        email_provider_name = "Brevo API"
+    elif email_settings.get("provider") == "resend":
         email_configured = bool(
             email_settings.get("_resend_api_key_encrypted")
             or os.getenv("RESEND_API_KEY")
         ) and valid_email(email_settings.get("sender_email"))
         email_provider_name = "Resend API"
+    elif email_settings.get("provider") == "gmail":
+        email_configured = all(
+            email_settings.get(f"_gmail_{name}_encrypted")
+            for name in ("client_id", "client_secret", "refresh_token")
+        ) and valid_email(email_settings.get("sender_email"))
+        email_provider_name = "Gmail API"
     else:
         has_smtp_password = bool(
             email_settings.get("_smtp_password_encrypted")
@@ -3614,7 +3684,8 @@ def admin_dashboard():
         enquiries = cur.fetchall()
         email_settings = load_email_settings(conn)
         cur.execute(
-            """SELECT recipient, subject, provider, provider_message_id, sent_at
+            """SELECT recipient, subject, provider, provider_message_id,
+            delivery_status, http_status_code, sent_at
             FROM email_logs WHERE status='Sent'
             ORDER BY sent_at DESC, id DESC LIMIT 1"""
         )
@@ -3625,14 +3696,16 @@ def admin_dashboard():
         )
         last_email_test = cur.fetchone()
         cur.execute(
-            """SELECT last_error, provider, updated_at FROM email_logs
+            """SELECT last_error, provider, http_status_code, delivery_status,
+            updated_at FROM email_logs
             WHERE last_error IS NOT NULL AND status!='Sent'
             ORDER BY updated_at DESC, id DESC LIMIT 1"""
         )
         last_email_error = cur.fetchone()
         cur.execute(
             """SELECT id, recipient, category, related_ref, subject, status,
-            provider, provider_message_id, attempts, next_attempt_at,
+            provider, provider_message_id, http_status_code, delivery_status,
+            delivered_at, attempts, next_attempt_at,
             last_error, created_at, sent_at
             FROM email_logs ORDER BY created_at DESC LIMIT 100"""
         )
@@ -3649,11 +3722,24 @@ def admin_dashboard():
         images_by_apartment.setdefault(image["apartment_id"], []).append(image)
     for apartment in apartments:
         apartment["images"] = images_by_apartment.get(apartment["id"], [])
+    brevo_dashboard_key_configured = bool(
+        email_settings.get("_brevo_api_key_encrypted")
+    )
+    brevo_api_key_configured = brevo_dashboard_key_configured
     resend_dashboard_key_configured = bool(
         email_settings.get("_resend_api_key_encrypted")
     )
     smtp_dashboard_password_configured = bool(
         email_settings.get("_smtp_password_encrypted")
+    )
+    gmail_client_id_configured = bool(
+        email_settings.get("_gmail_client_id_encrypted")
+    )
+    gmail_client_secret_configured = bool(
+        email_settings.get("_gmail_client_secret_encrypted")
+    )
+    gmail_refresh_token_configured = bool(
+        email_settings.get("_gmail_refresh_token_encrypted")
     )
     resend_api_key_configured = bool(
         resend_dashboard_key_configured or os.getenv("RESEND_API_KEY")
@@ -3661,11 +3747,28 @@ def admin_dashboard():
     smtp_password_configured = bool(
         smtp_dashboard_password_configured or os.getenv("SMTP_PASSWORD")
     )
-    if email_settings.get("provider") == "resend":
+    if email_settings.get("provider") == "brevo":
+        email_provider_status = (
+            "Configured"
+            if brevo_api_key_configured and valid_email(email_settings["sender_email"])
+            else "Missing Brevo API key or valid sender address"
+        )
+    elif email_settings.get("provider") == "resend":
         email_provider_status = (
             "Configured"
             if resend_api_key_configured and valid_email(email_settings["sender_email"])
             else "Missing Resend API key or valid sender address"
+        )
+    elif email_settings.get("provider") == "gmail":
+        email_provider_status = (
+            "Configured"
+            if (
+                gmail_client_id_configured
+                and gmail_client_secret_configured
+                and gmail_refresh_token_configured
+                and valid_email(email_settings["sender_email"])
+            )
+            else "Missing Gmail API OAuth credentials or valid sender address"
         )
     else:
         smtp_auth_missing = bool(
@@ -3685,8 +3788,12 @@ def admin_dashboard():
             and not smtp_auth_missing
             else "Missing SMTP host, sender, or authentication credentials"
         )
+    email_settings.pop("_brevo_api_key_encrypted", None)
     email_settings.pop("_resend_api_key_encrypted", None)
     email_settings.pop("_smtp_password_encrypted", None)
+    email_settings.pop("_gmail_client_id_encrypted", None)
+    email_settings.pop("_gmail_client_secret_encrypted", None)
+    email_settings.pop("_gmail_refresh_token_encrypted", None)
     site_images = {
         "hero": [image for image in all_site_images if image["section"] == "hero"],
         "experience": [
@@ -3706,10 +3813,15 @@ def admin_dashboard():
         all_faqs=all_faqs,
         site_images=site_images,
         email_settings=email_settings,
+        brevo_dashboard_key_configured=brevo_dashboard_key_configured,
+        brevo_api_key_configured=brevo_api_key_configured,
         resend_dashboard_key_configured=resend_dashboard_key_configured,
         resend_api_key_configured=resend_api_key_configured,
         smtp_dashboard_password_configured=smtp_dashboard_password_configured,
         smtp_password_configured=smtp_password_configured,
+        gmail_client_id_configured=gmail_client_id_configured,
+        gmail_client_secret_configured=gmail_client_secret_configured,
+        gmail_refresh_token_configured=gmail_refresh_token_configured,
         email_encryption_key_configured=bool(
             os.getenv("EMAIL_ENCRYPTION_KEY")
             or os.getenv("EMAIL_CREDENTIAL_ENCRYPTION_KEY")
@@ -3805,24 +3917,35 @@ def booking_status(booking_id):
 @app.route("/admin/email-settings", methods=["POST"])
 @admin_required
 def update_email_settings():
-    provider = request.form.get("provider", "smtp").strip().lower()
+    provider = request.form.get("provider", "brevo").strip().lower()
     email_enabled = request.form.get("email_enabled") == "on"
     primary = request.form.get("primary_recipient", "").strip()
     additional = request.form.get("additional_recipients", "").strip()
+    reply_to_email = request.form.get("reply_to_email", "").strip()
     smtp_host = request.form.get("smtp_host", "").strip()
     smtp_port_text = request.form.get("smtp_port", "587").strip()
     smtp_encryption = request.form.get("smtp_encryption", "starttls").strip().lower()
     smtp_username = request.form.get("smtp_username", "").strip()
     sender_email = request.form.get("sender_email", "").strip()
     sender_name = request.form.get("sender_name", "").strip()
+    brevo_api_key = request.form.get("brevo_api_key", "").strip()
+    clear_brevo_api_key = request.form.get("clear_brevo_api_key") == "on"
     resend_api_key = request.form.get("resend_api_key", "").strip()
     clear_resend_api_key = request.form.get("clear_resend_api_key") == "on"
     smtp_password = request.form.get("smtp_password", "").strip()
     clear_smtp_password = request.form.get("clear_smtp_password") == "on"
+    gmail_client_id = request.form.get("gmail_client_id", "").strip()
+    gmail_client_secret = request.form.get("gmail_client_secret", "").strip()
+    gmail_refresh_token = request.form.get("gmail_refresh_token", "").strip()
+    clear_gmail_credentials = (
+        request.form.get("clear_gmail_credentials") == "on"
+    )
 
     try:
-        if provider not in {"smtp", "resend"}:
-            raise ValueError("Choose SMTP or Resend API as the email provider.")
+        if provider not in {"smtp", "resend", "gmail", "brevo"}:
+            raise ValueError(
+                "Choose Brevo, SMTP, Resend API, or Gmail API as the email provider."
+            )
         parse_recipients(primary, additional)
         smtp_port = int(smtp_port_text)
         if not 1 <= smtp_port <= 65535:
@@ -3839,6 +3962,20 @@ def update_email_settings():
             raise ValueError("Enter a valid sender email address.")
         if sender_email and not valid_email(sender_email):
             raise ValueError("Enter a valid sender email address.")
+        if provider == "gmail" and not valid_email(sender_email):
+            raise ValueError("Gmail API requires a valid sender email address.")
+        if provider == "brevo" and not valid_email(sender_email):
+            raise ValueError(
+                "Brevo requires a valid verified sender email address."
+            )
+        if reply_to_email and not valid_email(reply_to_email):
+            raise ValueError("Enter a valid reply-to email address.")
+        if len(brevo_api_key) > 512:
+            raise ValueError("Brevo API key is too long.")
+        if brevo_api_key and clear_brevo_api_key:
+            raise ValueError(
+                "Enter a new Brevo API key or choose to clear it, not both."
+            )
         if len(resend_api_key) > 512:
             raise ValueError("Resend API key is too long.")
         if resend_api_key and clear_resend_api_key:
@@ -3849,6 +3986,21 @@ def update_email_settings():
             raise ValueError(
                 "Enter a new SMTP password or choose to clear it, not both."
             )
+        if len(gmail_client_id) > 512 or len(gmail_client_secret) > 2048:
+            raise ValueError("Gmail API OAuth credentials are too long.")
+        if len(gmail_refresh_token) > 4096:
+            raise ValueError("Gmail API refresh token is too long.")
+        if clear_gmail_credentials and any(
+            (gmail_client_id, gmail_client_secret, gmail_refresh_token)
+        ):
+            raise ValueError(
+                "Enter new Gmail credentials or choose to clear them, not both."
+            )
+        encrypted_brevo_api_key = (
+            encrypt_email_credential(brevo_api_key)
+            if brevo_api_key
+            else ""
+        )
         encrypted_resend_api_key = (
             encrypt_resend_api_key(resend_api_key)
             if resend_api_key
@@ -3859,6 +4011,23 @@ def update_email_settings():
             if smtp_password
             else ""
         )
+        encrypted_gmail_credentials = {
+            GMAIL_CLIENT_ID_SETTING: (
+                encrypt_email_credential(gmail_client_id)
+                if gmail_client_id
+                else ""
+            ),
+            GMAIL_CLIENT_SECRET_SETTING: (
+                encrypt_email_credential(gmail_client_secret)
+                if gmail_client_secret
+                else ""
+            ),
+            GMAIL_REFRESH_TOKEN_SETTING: (
+                encrypt_email_credential(gmail_refresh_token)
+                if gmail_refresh_token
+                else ""
+            ),
+        }
     except (RuntimeError, ValueError) as exc:
         flash(str(exc), "error")
         return admin_section("email-settings")
@@ -3868,6 +4037,7 @@ def update_email_settings():
         "email_enabled": "1" if email_enabled else "0",
         "primary_recipient": primary,
         "additional_recipients": additional,
+        "reply_to_email": reply_to_email,
         "smtp_host": smtp_host,
         "smtp_port": str(smtp_port),
         "smtp_encryption": smtp_encryption,
@@ -3891,6 +4061,18 @@ def update_email_settings():
                 for key, value in values.items()
             ],
         )
+        if encrypted_brevo_api_key:
+            cursor.execute(
+                """INSERT INTO site_settings (setting_key, setting_value)
+                VALUES (%s,%s)
+                ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)""",
+                (BREVO_API_KEY_SETTING, encrypted_brevo_api_key),
+            )
+        elif clear_brevo_api_key:
+            cursor.execute(
+                "DELETE FROM site_settings WHERE setting_key=%s",
+                (BREVO_API_KEY_SETTING,),
+            )
         if encrypted_resend_api_key:
             cursor.execute(
                 """INSERT INTO site_settings (setting_key, setting_value)
@@ -3915,13 +4097,33 @@ def update_email_settings():
                 "DELETE FROM site_settings WHERE setting_key=%s",
                 (SMTP_PASSWORD_SETTING,),
             )
+        for setting_key, encrypted_credential in (
+            encrypted_gmail_credentials.items()
+        ):
+            if encrypted_credential:
+                cursor.execute(
+                    """INSERT INTO site_settings (setting_key, setting_value)
+                    VALUES (%s,%s)
+                    ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)""",
+                    (setting_key, encrypted_credential),
+                )
+        if clear_gmail_credentials:
+            for setting_key in (
+                GMAIL_CLIENT_ID_SETTING,
+                GMAIL_CLIENT_SECRET_SETTING,
+                GMAIL_REFRESH_TOKEN_SETTING,
+            ):
+                cursor.execute(
+                    "DELETE FROM site_settings WHERE setting_key=%s",
+                    (setting_key,),
+                )
         connection.commit()
     finally:
         cursor.close()
         connection.close()
     flash(
-        "Email settings saved. Dashboard Resend keys and SMTP passwords are "
-        "encrypted before storage.",
+        "Email settings saved. Dashboard provider credentials are encrypted "
+        "before storage.",
         "success",
     )
     return admin_section("email-settings")
@@ -3933,6 +4135,47 @@ def test_email_settings():
     recipient = request.form.get("test_recipient", "").strip()
     if not valid_email(recipient):
         flash("Enter a valid test recipient email address.", "error")
+        return admin_section("email-settings")
+
+    now = utc_now_naive()
+    window_start = now - timedelta(minutes=15)
+    connection = db()
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            """INSERT INTO email_test_rate_limits
+            (admin_id, window_started_at, attempt_count)
+            VALUES (%s,%s,1)
+            ON DUPLICATE KEY UPDATE
+              attempt_count=IF(window_started_at <= %s, 1,
+                               LEAST(255, attempt_count + 1)),
+              window_started_at=IF(window_started_at <= %s, %s, window_started_at)""",
+            (
+                session["admin_id"],
+                now,
+                window_start,
+                window_start,
+                now,
+            ),
+        )
+        cursor.execute(
+            "SELECT attempt_count FROM email_test_rate_limits WHERE admin_id=%s",
+            (session["admin_id"],),
+        )
+        attempt_count = cursor.fetchone()[0]
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        cursor.close()
+        connection.close()
+    if attempt_count > 3:
+        flash(
+            "Test email limit reached. You can send up to 3 tests per 15 "
+            "minutes. Try again after the window resets.",
+            "error",
+        )
         return admin_section("email-settings")
 
     settings = load_email_settings()
@@ -3954,6 +4197,97 @@ def test_email_settings():
     else:
         flash("Test email failed. See Email Logs for the safe error details.", "error")
     return admin_section("email-settings")
+
+
+@app.post("/webhooks/brevo")
+def brevo_delivery_webhook():
+    webhook_token = os.getenv("BREVO_WEBHOOK_TOKEN", "").strip()
+    if not webhook_token:
+        abort(503)
+    supplied_token = request.headers.get("X-Brevo-Webhook-Token", "")
+    if not hmac.compare_digest(webhook_token, supplied_token):
+        abort(401)
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        abort(400)
+    event = str(payload.get("event") or "").strip().lower().replace(" ", "_")
+    delivery_statuses = {
+        "request": "accepted",
+        "sent": "sent",
+        "delivered": "delivered",
+        "soft_bounce": "soft_bounce",
+        "softbounce": "soft_bounce",
+        "hard_bounce": "hard_bounce",
+        "hardbounce": "hard_bounce",
+        "blocked": "blocked",
+        "spam": "spam",
+        "invalid": "invalid",
+        "deferred": "deferred",
+        "error": "error",
+    }
+    delivery_status = delivery_statuses.get(event)
+    if not delivery_status:
+        return jsonify({"status": "ignored"}), 200
+
+    message_id = str(payload.get("message-id") or "").strip().strip("<>")
+    if not message_id or len(message_id) > 255:
+        abort(400)
+    dedupe_key = str(payload.get("X-Mailin-custom") or "").strip()
+    if len(dedupe_key) > 255:
+        abort(400)
+    event_time = utc_now_naive()
+    if delivery_status == "delivered":
+        try:
+            epoch = int(payload.get("ts_epoch") or payload.get("ts_event") or 0)
+            if epoch:
+                if epoch > 10**12:
+                    epoch /= 1000
+                event_time = datetime.fromtimestamp(epoch, timezone.utc).replace(
+                    tzinfo=None
+                )
+        except (OverflowError, OSError, TypeError, ValueError):
+            event_time = utc_now_naive()
+
+    connection = db()
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            """SELECT id FROM email_logs
+            WHERE provider='brevo'
+              AND (provider_message_id=%s OR dedupe_key=%s) LIMIT 1""",
+            (message_id, dedupe_key),
+        )
+        if cursor.fetchone() is None:
+            connection.rollback()
+            return jsonify({"status": "message_not_found"}), 503
+        cursor.execute(
+            """UPDATE email_logs SET
+              provider_message_id=COALESCE(provider_message_id, %s),
+              status='Sent', next_attempt_at=NULL, last_error=NULL,
+              delivery_status=IF(delivery_status='delivered',
+                                 delivery_status, %s),
+              delivered_at=IF(%s='delivered',
+                               COALESCE(delivered_at, %s), delivered_at)
+            WHERE provider='brevo'
+              AND (provider_message_id=%s OR dedupe_key=%s)""",
+            (
+                message_id,
+                delivery_status,
+                delivery_status,
+                event_time,
+                message_id,
+                dedupe_key,
+            ),
+        )
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        cursor.close()
+        connection.close()
+    return jsonify({"status": "recorded"}), 200
 
 
 @app.route("/admin/enquiry/<int:enquiry_id>/status", methods=["POST"])

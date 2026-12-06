@@ -9,7 +9,10 @@ from email.message import EmailMessage
 from email.utils import formataddr
 from cryptography.fernet import Fernet, InvalidToken
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+
+import requests
 
 
 EMAIL_PATTERN = re.compile(
@@ -20,13 +23,23 @@ EMAIL_PATTERN = re.compile(
 
 
 class EmailDeliveryError(Exception):
-    pass
+    def __init__(
+        self,
+        message,
+        http_status_code=None,
+        delivery_status=None,
+    ):
+        super().__init__(message)
+        self.http_status_code = http_status_code
+        self.delivery_status = delivery_status
 
 
 @dataclass(frozen=True)
 class EmailSendResult:
     provider: str
     provider_message_id: str | None = None
+    http_status_code: int | None = None
+    delivery_status: str | None = None
 
 
 def _email_encryption_key():
@@ -102,6 +115,215 @@ def parse_recipients(primary, additional):
         if normalized not in {item.lower() for item in recipients}:
             recipients.append(address)
     return recipients
+
+
+def _brevo_error(response, api_key, sender_check=False):
+    status_code = response.status_code
+    try:
+        body = response.json()
+    except (ValueError, TypeError):
+        body = {}
+    detail = body.get("message", "") if isinstance(body, dict) else ""
+    if not isinstance(detail, str):
+        detail = ""
+    detail = detail.replace(api_key, "[redacted]") if api_key else detail
+    detail = re.sub(r"[\r\n\t]+", " ", detail).strip()[:500]
+
+    if status_code == 401:
+        message = "Brevo rejected the API key (HTTP 401). Verify that it is active."
+    elif status_code == 403:
+        message = (
+            "Brevo denied access (HTTP 403). Check account restrictions and "
+            "transactional email permissions."
+        )
+    elif status_code == 402:
+        message = (
+            "Brevo account restrictions or insufficient credits prevent "
+            "transactional email sending (HTTP 402)."
+        )
+    elif status_code == 429:
+        message = "Brevo rate-limited the request (HTTP 429); retry later."
+    elif status_code >= 500:
+        message = f"Brevo service error (HTTP {status_code}); retry later."
+    elif sender_check and status_code == 200:
+        message = "Brevo did not return a valid sender list."
+    else:
+        message = (
+            f"Brevo rejected the email (HTTP {status_code}). Check the API "
+            "key, sender verification, and request details."
+        )
+    if detail:
+        message = f"{message} Brevo: {detail}"
+    return EmailDeliveryError(
+        message,
+        http_status_code=status_code,
+        delivery_status=(
+            "retryable"
+            if status_code == 429 or status_code >= 500
+            else "rejected"
+        ),
+    )
+
+
+def validate_brevo_sender(api_key, sender_email):
+    if not valid_email(sender_email):
+        raise RuntimeError("Enter a valid Brevo sender email address.")
+    try:
+        response = requests.get(
+            "https://api.brevo.com/v3/senders",
+            headers={
+                "api-key": api_key,
+                "Accept": "application/json",
+            },
+            timeout=(5, 15),
+        )
+    except requests.Timeout as exc:
+        raise EmailDeliveryError(
+            "Brevo sender validation timed out. Retry the test email."
+        ) from exc
+    except requests.RequestException as exc:
+        raise EmailDeliveryError(
+            "Could not connect to Brevo to validate the sender over HTTPS."
+        ) from exc
+
+    try:
+        if response.status_code != 200:
+            raise _brevo_error(response, api_key, sender_check=True)
+        try:
+            payload = response.json()
+        except (ValueError, TypeError) as exc:
+            raise EmailDeliveryError(
+                "Brevo returned an invalid sender-list response.",
+                http_status_code=response.status_code,
+            ) from exc
+        senders = payload.get("senders") if isinstance(payload, dict) else None
+        if not isinstance(senders, list):
+            raise EmailDeliveryError(
+                "Brevo returned an invalid sender-list response.",
+                http_status_code=response.status_code,
+            )
+        matching_sender = next(
+            (
+                sender
+                for sender in senders
+                if isinstance(sender, dict)
+                and str(sender.get("email", "")).strip().lower()
+                == sender_email.strip().lower()
+            ),
+            None,
+        )
+        if not matching_sender or matching_sender.get("active") is not True:
+            raise EmailDeliveryError(
+                "The configured sender is not active in Brevo. Verify and "
+                "activate it in Brevo, then retry the test.",
+                http_status_code=response.status_code,
+                delivery_status="sender_unverified",
+            )
+    finally:
+        response.close()
+
+
+def send_brevo_email(
+    api_key,
+    sender_email,
+    sender_name,
+    recipient,
+    subject,
+    html_body,
+    text_body,
+    reply_to_email,
+    attachments,
+    timeout,
+    idempotency_key=None,
+    validate_sender=False,
+):
+    if not api_key:
+        raise RuntimeError(
+            "Brevo API key is missing. Enter it in Admin → Email Settings."
+        )
+    if not valid_email(sender_email) or not valid_email(recipient):
+        raise RuntimeError("Brevo sender or recipient email address is invalid.")
+    if reply_to_email and not valid_email(reply_to_email):
+        raise RuntimeError("Brevo reply-to email address is invalid.")
+    if validate_sender:
+        validate_brevo_sender(api_key, sender_email)
+
+    payload = {
+        "sender": {"name": sender_name, "email": sender_email},
+        "to": [{"email": recipient}],
+        "subject": subject,
+        "htmlContent": html_body,
+        "textContent": text_body,
+    }
+    if reply_to_email:
+        payload["replyTo"] = {"email": reply_to_email}
+    if attachments:
+        payload["attachment"] = [
+            {
+                "name": filename,
+                "content": base64.b64encode(content).decode("ascii"),
+            }
+            for filename, _content_type, content in attachments
+        ]
+    if idempotency_key:
+        payload["headers"] = {
+            "X-Mailin-custom": idempotency_key[:255],
+        }
+
+    try:
+        response = requests.post(
+            "https://api.brevo.com/v3/smtp/email",
+            json=payload,
+            headers={
+                "api-key": api_key,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            timeout=(5, timeout),
+        )
+    except requests.Timeout as exc:
+        raise EmailDeliveryError(
+            "Brevo HTTPS request timed out. The request outcome may be "
+            "unknown; check Brevo activity before manually retrying.",
+            delivery_status="unknown",
+        ) from exc
+    except requests.RequestException as exc:
+        raise EmailDeliveryError(
+            "Could not connect to Brevo over HTTPS. Check outbound HTTPS "
+            "connectivity; the request outcome may be unknown.",
+            delivery_status="unknown",
+        ) from exc
+
+    try:
+        if response.status_code not in (200, 201, 202):
+            raise _brevo_error(response, api_key)
+        try:
+            response_data = response.json()
+        except (ValueError, TypeError) as exc:
+            raise EmailDeliveryError(
+                "Brevo accepted the request but returned an invalid response.",
+                http_status_code=response.status_code,
+                delivery_status="accepted",
+            ) from exc
+        if not isinstance(response_data, dict):
+            raise EmailDeliveryError(
+                "Brevo accepted the request but returned an invalid response.",
+                http_status_code=response.status_code,
+                delivery_status="accepted",
+            )
+        message_id = response_data.get("messageId")
+        if not message_id and response_data.get("messageIds"):
+            message_id = response_data["messageIds"][0]
+        if isinstance(message_id, str):
+            message_id = message_id.strip().strip("<>")
+        return EmailSendResult(
+            "brevo",
+            str(message_id) if message_id else None,
+            http_status_code=response.status_code,
+            delivery_status="accepted",
+        )
+    finally:
+        response.close()
 
 
 def send_resend_email(
@@ -190,22 +412,167 @@ def send_resend_email(
     )
 
 
-def send_email(settings, recipient, subject, html_body, text_body, attachments=()):
+def send_gmail_api_email(
+    client_id,
+    client_secret,
+    refresh_token,
+    sender_email,
+    sender_name,
+    recipient,
+    subject,
+    html_body,
+    text_body,
+    attachments,
+    timeout,
+):
+    if not valid_email(sender_email) or not valid_email(recipient):
+        raise RuntimeError("Gmail sender or recipient email address is invalid.")
+    if not client_id or not client_secret or not refresh_token:
+        raise RuntimeError(
+            "Gmail API credentials are incomplete. Configure the OAuth client "
+            "ID, client secret, and refresh token in Admin → Email Settings."
+        )
+
+    message = EmailMessage()
+    message["From"] = formataddr((sender_name, sender_email))
+    message["To"] = recipient
+    message["Subject"] = subject
+    message.set_content(text_body)
+    message.add_alternative(html_body, subtype="html")
+    for filename, content_type, content in attachments:
+        maintype, subtype = content_type.split("/", 1)
+        message.add_attachment(
+            content,
+            maintype=maintype,
+            subtype=subtype,
+            filename=filename,
+        )
+
+    phase = "authorization"
+    try:
+        token_request = Request(
+            "https://oauth2.googleapis.com/token",
+            data=urlencode(
+                {
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                    "refresh_token": refresh_token,
+                    "grant_type": "refresh_token",
+                }
+            ).encode("ascii"),
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            method="POST",
+        )
+        with urlopen(token_request, timeout=timeout) as response:
+            token_response = json.loads(response.read().decode("utf-8"))
+        access_token = (
+            token_response.get("access_token")
+            if isinstance(token_response, dict)
+            else None
+        )
+        if not access_token:
+            raise EmailDeliveryError(
+                "Google did not return an access token. Check the Gmail API "
+                "OAuth credentials and refresh token."
+            )
+
+        phase = "delivery"
+        gmail_request = Request(
+            "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+            data=json.dumps(
+                {
+                    "raw": base64.urlsafe_b64encode(message.as_bytes())
+                    .decode("ascii")
+                    .rstrip("=")
+                }
+            ).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        with urlopen(gmail_request, timeout=timeout) as response:
+            send_response = json.loads(response.read().decode("utf-8"))
+    except HTTPError as exc:
+        if phase == "authorization":
+            message_text = (
+                "Google rejected the Gmail API OAuth credentials. Check the "
+                "client ID, client secret, refresh token, and OAuth consent."
+            )
+        elif exc.code == 403:
+            message_text = (
+                "Gmail API denied sending. Enable the Gmail API and authorize "
+                "the gmail.send scope for this Google account."
+            )
+        elif exc.code == 401:
+            message_text = (
+                "Gmail API rejected its access token. Reauthorize the Gmail "
+                "account and update its refresh token."
+            )
+        else:
+            message_text = (
+                f"Gmail API delivery failed (HTTP {exc.code}); verify Gmail "
+                "API configuration and retry."
+            )
+        exc.close()
+        raise EmailDeliveryError(message_text) from exc
+    except (URLError, TimeoutError, OSError) as exc:
+        raise EmailDeliveryError(
+            "Could not connect to Google over HTTPS. Check outbound HTTPS "
+            "connectivity and retry."
+        ) from exc
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise EmailDeliveryError(
+            "Google returned an invalid Gmail API response."
+        ) from exc
+
+    if not isinstance(send_response, dict):
+        raise EmailDeliveryError("Google returned an invalid Gmail API response.")
+    return EmailSendResult(
+        "gmail",
+        str(send_response["id"]) if send_response.get("id") else None,
+    )
+
+
+def send_email(
+    settings,
+    recipient,
+    subject,
+    html_body,
+    text_body,
+    attachments=(),
+    idempotency_key=None,
+    validate_sender=False,
+):
     sender_name = str(settings.get("sender_name") or "Lisa Apartments").strip()
     provider = str(settings.get("provider") or "smtp").strip().lower()
-    if provider not in {"smtp", "resend"}:
-        raise RuntimeError("Select SMTP or Resend API in Email Settings.")
+    if provider not in {"smtp", "resend", "gmail", "brevo"}:
+        raise RuntimeError(
+            "Select SMTP, Resend API, Gmail API, or Brevo in Email Settings."
+        )
 
+    encrypted_brevo_api_key = str(
+        settings.get("_brevo_api_key_encrypted") or ""
+    ).strip()
     encrypted_api_key = str(
         settings.get("_resend_api_key_encrypted") or ""
     ).strip()
     encrypted_smtp_password = str(
         settings.get("_smtp_password_encrypted") or ""
     ).strip()
+    encrypted_gmail_credentials = {
+        name: str(settings.get(f"_gmail_{name}_encrypted") or "").strip()
+        for name in ("client_id", "client_secret", "refresh_token")
+    }
     sender_fallback = (
-        os.getenv("RESEND_FROM_EMAIL", "")
+        os.getenv("BREVO_SENDER_EMAIL", "")
+        if provider == "brevo"
+        else os.getenv("RESEND_FROM_EMAIL", "")
         if provider == "resend"
         else os.getenv("SMTP_SENDER_EMAIL", "")
+        if provider == "smtp"
+        else os.getenv("GMAIL_SENDER_EMAIL", "")
     )
     sender_email = str(
         settings.get("sender_email") or sender_fallback
@@ -222,6 +589,27 @@ def send_email(settings, recipient, subject, html_body, text_body, attachments=(
     if timeout < 1:
         raise RuntimeError("Email timeout must be a positive integer.")
 
+    if provider == "brevo":
+        api_key = (
+            decrypt_email_credential(encrypted_brevo_api_key)
+            if encrypted_brevo_api_key
+            else ""
+        )
+        return send_brevo_email(
+            api_key,
+            sender_email,
+            sender_name,
+            recipient,
+            subject,
+            html_body,
+            text_body,
+            str(settings.get("reply_to_email") or "").strip(),
+            attachments,
+            timeout,
+            idempotency_key=idempotency_key,
+            validate_sender=validate_sender,
+        )
+
     if provider == "resend":
         resend_api_key = (
             decrypt_resend_api_key(encrypted_api_key)
@@ -234,6 +622,29 @@ def send_email(settings, recipient, subject, html_body, text_body, attachments=(
             )
         return send_resend_email(
             resend_api_key,
+            sender_email,
+            sender_name,
+            recipient,
+            subject,
+            html_body,
+            text_body,
+            attachments,
+            timeout,
+        )
+
+    if provider == "gmail":
+        gmail_credentials = {
+            name: (
+                decrypt_email_credential(encrypted)
+                if encrypted
+                else ""
+            )
+            for name, encrypted in encrypted_gmail_credentials.items()
+        }
+        return send_gmail_api_email(
+            gmail_credentials["client_id"],
+            gmail_credentials["client_secret"],
+            gmail_credentials["refresh_token"],
             sender_email,
             sender_name,
             recipient,
@@ -317,7 +728,7 @@ def send_email(settings, recipient, subject, html_body, text_body, attachments=(
     except (TimeoutError, OSError) as exc:
         raise EmailDeliveryError(
             "SMTP connection failed. The hosting provider may block outbound "
-            "SMTP; select Resend API for Render Free."
+            "SMTP; select an HTTPS provider such as Brevo for Render Free."
         ) from exc
     except smtplib.SMTPException as exc:
         raise EmailDeliveryError(

@@ -1,6 +1,7 @@
 import io
 import json
 import unittest
+from datetime import datetime, timezone
 from unittest.mock import Mock, patch
 
 from cryptography.fernet import Fernet
@@ -186,13 +187,163 @@ class AdminControlTests(unittest.TestCase):
         self.assertNotIn("test-dashboard-key", stored_resend_key)
         self.assertNotIn("test-dashboard-smtp", stored_smtp_password)
 
-    def test_test_email_route_uses_logged_delivery_for_recipient(self):
+    def test_email_settings_encrypts_brevo_api_key_before_storage(self):
         admin_cursor = Mock()
         admin_cursor.fetchone.return_value = {
             "id": 1,
             "username": "owner",
             "role": "super_admin",
         }
+        admin_connection = Mock()
+        admin_connection.cursor.return_value = admin_cursor
+        settings_cursor = Mock()
+        settings_connection = Mock()
+        settings_connection.cursor.return_value = settings_cursor
+        encryption_key = Fernet.generate_key().decode("ascii")
+        client = website.app.test_client()
+        with client.session_transaction() as session:
+            session["admin_id"] = 1
+            session["_csrf_token"] = "csrf-test"
+
+        with patch.object(
+            website,
+            "db",
+            side_effect=[admin_connection, settings_connection],
+        ), patch.dict(
+            "os.environ",
+            {"EMAIL_ENCRYPTION_KEY": encryption_key},
+        ):
+            response = client.post(
+                "/admin/email-settings",
+                data={
+                    "csrf_token": "csrf-test",
+                    "provider": "brevo",
+                    "sender_email": "sender@example.com",
+                    "reply_to_email": "replies@example.com",
+                    "sender_name": "Lisa Apartments",
+                    "smtp_port": "587",
+                    "brevo_api_key": "test-brevo-secret",
+                },
+            )
+
+        self.assertEqual(response.status_code, 302)
+        saved_brevo_key = next(
+            call.args[1][1]
+            for call in settings_cursor.execute.call_args_list
+            if call.args[1][0] == website.BREVO_API_KEY_SETTING
+        )
+        self.assertNotEqual(saved_brevo_key, "test-brevo-secret")
+        self.assertNotIn("test-brevo-secret", saved_brevo_key)
+        self.assertNotIn(
+            "test-brevo-secret",
+            repr(settings_cursor.executemany.call_args.args[1]),
+        )
+        with patch.dict(
+            "os.environ",
+            {"EMAIL_ENCRYPTION_KEY": encryption_key},
+        ):
+            self.assertEqual(
+                email_service.decrypt_email_credential(saved_brevo_key),
+                "test-brevo-secret",
+            )
+
+    def test_email_settings_encrypts_gmail_oauth_credentials(self):
+        admin_cursor = Mock()
+        admin_cursor.fetchone.return_value = {
+            "id": 1,
+            "username": "owner",
+            "role": "super_admin",
+        }
+        admin_connection = Mock()
+        admin_connection.cursor.return_value = admin_cursor
+        settings_cursor = Mock()
+        settings_connection = Mock()
+        settings_connection.cursor.return_value = settings_cursor
+        encryption_key = Fernet.generate_key().decode("ascii")
+        client = website.app.test_client()
+        with client.session_transaction() as session:
+            session["admin_id"] = 1
+            session["_csrf_token"] = "csrf-test"
+
+        with patch.object(
+            website,
+            "db",
+            side_effect=[admin_connection, settings_connection],
+        ), patch.dict(
+            "os.environ",
+            {"EMAIL_ENCRYPTION_KEY": encryption_key},
+        ):
+            response = client.post(
+                "/admin/email-settings",
+                data={
+                    "csrf_token": "csrf-test",
+                    "provider": "gmail",
+                    "sender_email": "owner@gmail.com",
+                    "sender_name": "Lisa Apartments",
+                    "smtp_port": "587",
+                    "gmail_client_id": "test-client-id",
+                    "gmail_client_secret": "test-client-secret",
+                    "gmail_refresh_token": "test-refresh-token",
+                },
+            )
+
+        self.assertEqual(response.status_code, 302)
+        saved_credentials = {
+            call.args[1][0]: call.args[1][1]
+            for call in settings_cursor.execute.call_args_list
+            if call.args[1][0].startswith("email_gmail_")
+        }
+        self.assertEqual(
+            set(saved_credentials),
+            {
+                website.GMAIL_CLIENT_ID_SETTING,
+                website.GMAIL_CLIENT_SECRET_SETTING,
+                website.GMAIL_REFRESH_TOKEN_SETTING,
+            },
+        )
+        with patch.dict(
+            "os.environ",
+            {"EMAIL_ENCRYPTION_KEY": encryption_key},
+        ):
+            self.assertEqual(
+                email_service.decrypt_email_credential(
+                    saved_credentials[website.GMAIL_CLIENT_ID_SETTING]
+                ),
+                "test-client-id",
+            )
+            self.assertEqual(
+                email_service.decrypt_email_credential(
+                    saved_credentials[website.GMAIL_CLIENT_SECRET_SETTING]
+                ),
+                "test-client-secret",
+            )
+            self.assertEqual(
+                email_service.decrypt_email_credential(
+                    saved_credentials[website.GMAIL_REFRESH_TOKEN_SETTING]
+                ),
+                "test-refresh-token",
+            )
+        for secret in (
+            "test-client-id",
+            "test-client-secret",
+            "test-refresh-token",
+        ):
+            self.assertNotIn(
+                secret,
+                repr(settings_cursor.executemany.call_args.args[1]),
+            )
+            self.assertNotIn(secret, repr(saved_credentials))
+
+    def test_test_email_route_uses_logged_delivery_for_recipient(self):
+        admin_cursor = Mock()
+        admin_cursor.fetchone.side_effect = [
+            {
+                "id": 1,
+                "username": "owner",
+                "role": "super_admin",
+            },
+            (1,),
+        ]
         admin_connection = Mock()
         admin_connection.cursor.return_value = admin_cursor
         client = website.app.test_client()
@@ -224,6 +375,91 @@ class AdminControlTests(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(deliver.call_args.args[1], "test@example.com")
         self.assertEqual(deliver.call_args.args[5], "test_email")
+
+    def test_test_email_route_blocks_requests_over_rate_limit(self):
+        admin_cursor = Mock()
+        admin_cursor.fetchone.side_effect = [
+            {
+                "id": 1,
+                "username": "owner",
+                "role": "super_admin",
+            },
+            (4,),
+        ]
+        admin_connection = Mock()
+        admin_connection.cursor.return_value = admin_cursor
+        client = website.app.test_client()
+        with client.session_transaction() as session:
+            session["admin_id"] = 1
+            session["_csrf_token"] = "csrf-test"
+
+        with patch.object(
+            website,
+            "db",
+            return_value=admin_connection,
+        ), patch.object(
+            website,
+            "deliver_logged_email",
+        ) as deliver:
+            response = client.post(
+                "/admin/email-settings/test",
+                data={
+                    "csrf_token": "csrf-test",
+                    "test_recipient": "admin@example.com",
+                },
+            )
+
+        self.assertEqual(response.status_code, 302)
+        deliver.assert_not_called()
+
+    def test_brevo_webhook_requires_token_and_updates_delivery_state(self):
+        client = website.app.test_client()
+        connection = Mock()
+        cursor = Mock()
+        cursor.fetchone.return_value = (1,)
+        connection.cursor.return_value = cursor
+        payload = {
+            "event": "delivered",
+            "message-id": "<brevo-message@example.com>",
+            "X-Mailin-custom": "email-event-reference",
+            "ts_epoch": 1796562000000,
+        }
+
+        with patch.dict(
+            "os.environ",
+            {"BREVO_WEBHOOK_TOKEN": "webhook-secret"},
+        ), patch.object(
+            website,
+            "db",
+            return_value=connection,
+        ):
+            unauthorized = client.post("/webhooks/brevo", json=payload)
+            self.assertEqual(unauthorized.status_code, 401)
+
+            response = client.post(
+                "/webhooks/brevo",
+                json=payload,
+                headers={"X-Brevo-Webhook-Token": "webhook-secret"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        update_call = cursor.execute.call_args_list[-1]
+        self.assertIn("delivery_status=IF", update_call.args[0])
+        self.assertEqual(
+            update_call.args[1],
+            (
+                "brevo-message@example.com",
+                "delivered",
+                "delivered",
+                datetime.fromtimestamp(
+                    1796562000,
+                    timezone.utc,
+                ).replace(tzinfo=None),
+                "brevo-message@example.com",
+                "email-event-reference",
+            ),
+        )
+        self.assertEqual(connection.commit.call_count, 1)
 
     def test_log_xlsx_export_neutralizes_formulas(self):
         response = website.export_logs_xlsx(

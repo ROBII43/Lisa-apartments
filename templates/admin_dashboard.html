@@ -187,28 +187,37 @@
   {% if session.admin_role == 'super_admin' %}
   <section class="admin-panel" id="email-settings">
     <div class="admin-panel-heading"><div><span class="eyebrow">DELIVERY CONFIGURATION</span><h2>Email notification settings</h2></div></div>
-    <p class="admin-panel-note">SMTP passwords and Resend API keys entered here are encrypted before storage in TiDB and are never displayed. Configure <code>EMAIL_ENCRYPTION_KEY</code> in the Render web service. Select one provider explicitly; failures do not switch providers. Render Free should use Resend API over HTTPS.</p>
+    <p class="admin-panel-note">Provider credentials entered here are encrypted before storage in TiDB and are never displayed. Configure <code>EMAIL_ENCRYPTION_KEY</code> in the Render web service. Select one provider explicitly; failures do not switch providers. For Render Free, Brevo uses HTTPS over port 443 rather than SMTP.</p>
     <form method="post" action="{{ url_for('update_email_settings') }}" class="settings-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <div class="admin-edit-form">
-        <label>Email provider<select name="provider"><option value="resend" {% if email_settings.provider == 'resend' %}selected{% endif %}>Resend API</option><option value="smtp" {% if email_settings.provider == 'smtp' %}selected{% endif %}>SMTP</option></select></label>
+        <label>Email provider<select name="provider"><option value="brevo" {% if email_settings.provider == 'brevo' %}selected{% endif %}>Brevo API</option><option value="gmail" {% if email_settings.provider == 'gmail' %}selected{% endif %}>Gmail API (no domain required)</option><option value="resend" {% if email_settings.provider == 'resend' %}selected{% endif %}>Resend API</option><option value="smtp" {% if email_settings.provider == 'smtp' %}selected{% endif %}>SMTP</option></select></label>
         <label>Primary notification email<input name="primary_recipient" type="email" value="{{ email_settings.primary_recipient }}" autocomplete="email"></label>
         <label class="admin-field-full">Additional notification emails<textarea name="additional_recipients" rows="3" placeholder="One address per line, or separate with commas">{{ email_settings.additional_recipients }}</textarea></label>
         <label>Sender email<input name="sender_email" type="email" value="{{ email_settings.sender_email }}" required></label>
         <label>Sender display name<input name="sender_name" value="{{ email_settings.sender_name }}" maxlength="150"></label>
+        <label>Reply-to email<input name="reply_to_email" type="email" value="{{ email_settings.reply_to_email }}"></label>
+        <label class="admin-field-full">Brevo API key<input name="brevo_api_key" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved key"></label>
         <label>SMTP host<input name="smtp_host" value="{{ email_settings.smtp_host }}" placeholder="smtp.gmail.com"></label>
         <label>SMTP port<input name="smtp_port" type="number" min="1" max="65535" value="{{ email_settings.smtp_port or '587' }}"></label>
         <label>SMTP encryption<select name="smtp_encryption"><option value="starttls" {% if email_settings.smtp_encryption == 'starttls' %}selected{% endif %}>STARTTLS</option><option value="ssl" {% if email_settings.smtp_encryption == 'ssl' %}selected{% endif %}>SSL</option></select></label>
         <label>SMTP username<input name="smtp_username" value="{{ email_settings.smtp_username }}" autocomplete="username"></label>
         <label class="admin-field-full">SMTP password or app password<input name="smtp_password" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved password"></label>
         <label class="admin-field-full">Resend API key<input name="resend_api_key" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved key"></label>
+        <label>Gmail OAuth client ID<input name="gmail_client_id" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved value"></label>
+        <label>Gmail OAuth client secret<input name="gmail_client_secret" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved value"></label>
+        <label class="admin-field-full">Gmail OAuth refresh token<input name="gmail_refresh_token" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved value"></label>
       </div>
       <div class="email-notification-toggles">
         <label class="checkbox-label"><input type="checkbox" name="email_enabled" {% if email_settings.email_enabled == '1' %}checked{% endif %}> Enable email notifications</label>
+        <label class="checkbox-label"><input type="checkbox" name="clear_brevo_api_key"> Remove the saved Brevo API key</label>
         <label class="checkbox-label"><input type="checkbox" name="clear_resend_api_key"> Remove the saved dashboard Resend key</label>
         <label class="checkbox-label"><input type="checkbox" name="clear_smtp_password"> Remove the saved SMTP password</label>
+        <label class="checkbox-label"><input type="checkbox" name="clear_gmail_credentials"> Remove saved Gmail OAuth credentials</label>
       </div>
-      <p class="admin-panel-note">Selected provider status: <strong>{{ email_provider_status }}</strong>. Saved Resend key: <strong>{{ 'configured' if resend_dashboard_key_configured else 'not configured' }}</strong>; saved SMTP password: <strong>{{ 'configured' if smtp_dashboard_password_configured else 'not configured' }}</strong>; encryption key: <strong>{{ 'configured' if email_encryption_key_configured else 'not configured' }}</strong>.</p>
+      <p class="admin-panel-note">Selected provider status: <strong>{{ email_provider_status }}</strong>. Saved Brevo key: <strong>{{ 'configured' if brevo_dashboard_key_configured else 'not configured' }}</strong>; Resend key: <strong>{{ 'configured' if resend_dashboard_key_configured else 'not configured' }}</strong>; SMTP password: <strong>{{ 'configured' if smtp_dashboard_password_configured else 'not configured' }}</strong>; Gmail OAuth: <strong>{{ 'configured' if gmail_client_id_configured and gmail_client_secret_configured and gmail_refresh_token_configured else 'incomplete' if gmail_client_id_configured or gmail_client_secret_configured or gmail_refresh_token_configured else 'not configured' }}</strong>; encryption key: <strong>{{ 'configured' if email_encryption_key_configured else 'not configured' }}</strong>.</p>
+      <p class="admin-panel-note">Enter a sender address already verified and active in Brevo. When testing the configuration, the app checks Brevo's sender list before sending. API acceptance is recorded as <strong>Sent / accepted</strong>; actual delivery is recorded only after a Brevo delivery webhook arrives.</p>
+      <p class="admin-panel-note">Gmail API setup: enable Gmail API in a Google Cloud project, create OAuth credentials, and grant the <code>https://www.googleapis.com/auth/gmail.send</code> scope to get a refresh token. Use the same Gmail account in the sender address, or a send-as alias configured in Gmail. No custom domain is needed.</p>
       <div class="email-notification-toggles">
         <label class="checkbox-label"><input type="checkbox" name="notify_bookings" {% if email_settings.notify_bookings == '1' %}checked{% endif %}> Booking notifications</label>
         <label class="checkbox-label"><input type="checkbox" name="notify_contacts" {% if email_settings.notify_contacts == '1' %}checked{% endif %}> Contact notifications</label>
@@ -224,17 +233,18 @@
     </form>
     <div class="admin-panel-note">
       <p>Last test: <strong>{{ last_email_test.status if last_email_test else 'Not tested' }}</strong>{% if last_email_test and last_email_test.updated_at %} · {{ last_email_test.updated_at }}{% endif %}</p>
-      <p>Last successful delivery: {% if last_email_delivery %}<strong>{{ last_email_delivery.provider }}</strong> to {{ last_email_delivery.recipient }} · {{ last_email_delivery.sent_at }}{% if last_email_delivery.provider_message_id %} · ID {{ last_email_delivery.provider_message_id }}{% endif %}{% else %}None yet{% endif %}</p>
-      <p>Last error: {% if last_email_error %}<strong>{{ last_email_error.provider }}</strong> · {{ last_email_error.last_error }} · {{ last_email_error.updated_at }}{% else %}None{% endif %}</p>
+      <p>Last provider acceptance: {% if last_email_delivery %}<strong>{{ last_email_delivery.provider }}</strong> to {{ last_email_delivery.recipient }} · {{ last_email_delivery.sent_at }}{% if last_email_delivery.provider_message_id %} · ID {{ last_email_delivery.provider_message_id }}{% endif %}{% if last_email_delivery.delivery_status %} · {{ last_email_delivery.delivery_status }}{% endif %}{% else %}None yet{% endif %}</p>
+      <p>Last error: {% if last_email_error %}<strong>{{ last_email_error.provider }}</strong>{% if last_email_error.http_status_code %} · HTTP {{ last_email_error.http_status_code }}{% endif %} · {{ last_email_error.last_error }} · {{ last_email_error.updated_at }}{% else %}None{% endif %}</p>
     </div>
   </section>
 
   <section class="admin-panel" id="email-logs">
     <div class="admin-panel-heading"><div><span class="eyebrow">DELIVERY HISTORY</span><h2>Email logs</h2></div><span class="admin-count">{{ email_logs|length }} recent</span></div>
-    <div class="table-scroll"><table><thead><tr><th>Recipient</th><th>Subject</th><th>Category / reference</th><th>Provider</th><th>Provider message ID</th><th>Status</th><th>Attempts</th><th>Error</th><th>Created</th><th>Action</th></tr></thead><tbody>
+    <p class="admin-panel-note">Sent means the provider accepted the request; it is not proof of inbox delivery. Brevo delivery state changes to Delivered only after a configured webhook reports delivery.</p>
+    <div class="table-scroll"><table><thead><tr><th>Recipient</th><th>Subject</th><th>Category / reference</th><th>Provider</th><th>Provider message ID</th><th>Request status</th><th>Delivery status</th><th>HTTP</th><th>Attempts</th><th>Error</th><th>Created</th><th>Action</th></tr></thead><tbody>
       {% for item in email_logs %}
-        <tr><td>{{ item.recipient or 'No recipient configured' }}</td><td>{{ item.subject }}</td><td>{{ item.category }}{% if item.related_ref %}<br>{{ item.related_ref }}{% endif %}</td><td>{{ item.provider }}</td><td>{{ item.provider_message_id or '—' }}</td><td>{{ item.status }}</td><td>{{ item.attempts }}</td><td class="email-log-error">{{ item.last_error or '—' }}</td><td>{{ item.created_at }}</td><td>{% if item.recipient and item.status != 'Sent' %}<form method="post" action="{{ url_for('retry_email_log', email_log_id=item.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="small-btn">Retry</button></form>{% else %}—{% endif %}</td></tr>
-      {% else %}<tr><td colspan="10" class="table-empty">No email deliveries recorded yet.</td></tr>{% endfor %}
+        <tr><td>{{ item.recipient or 'No recipient configured' }}</td><td>{{ item.subject }}</td><td>{{ item.category }}{% if item.related_ref %}<br>{{ item.related_ref }}{% endif %}</td><td>{{ item.provider }}</td><td>{{ item.provider_message_id or '—' }}</td><td>{{ item.status }}</td><td>{{ item.delivery_status or '—' }}{% if item.delivered_at %}<br>{{ item.delivered_at }}{% endif %}</td><td>{{ item.http_status_code or '—' }}</td><td>{{ item.attempts }}</td><td class="email-log-error">{{ item.last_error or '—' }}</td><td>{{ item.created_at }}</td><td>{% if item.recipient and item.status != 'Sent' %}<form method="post" action="{{ url_for('retry_email_log', email_log_id=item.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="small-btn">Retry</button></form>{% else %}—{% endif %}</td></tr>
+      {% else %}<tr><td colspan="12" class="table-empty">No email deliveries recorded yet.</td></tr>{% endfor %}
     </tbody></table></div>
   </section>
   {% endif %}

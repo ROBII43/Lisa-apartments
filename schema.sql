@@ -90,6 +90,9 @@ CREATE TABLE IF NOT EXISTS email_logs (
   text_body MEDIUMTEXT NOT NULL,
   provider VARCHAR(30) NOT NULL DEFAULT 'smtp',
   provider_message_id VARCHAR(255) NULL,
+  http_status_code SMALLINT UNSIGNED NULL,
+  delivery_status VARCHAR(40) NULL,
+  delivered_at DATETIME NULL,
   status ENUM('Sent','Failed','Pending Retry') NOT NULL DEFAULT 'Pending Retry',
   attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,
   next_attempt_at DATETIME NULL,
@@ -97,8 +100,16 @@ CREATE TABLE IF NOT EXISTS email_logs (
   sent_at DATETIME NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_email_logs_provider_message (provider, provider_message_id),
   INDEX idx_email_logs_retry (status, next_attempt_at, attempts),
   INDEX idx_email_logs_created (created_at)
+);
+
+CREATE TABLE IF NOT EXISTS email_test_rate_limits (
+  admin_id INT PRIMARY KEY,
+  window_started_at DATETIME NOT NULL,
+  attempt_count TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS monthly_report_runs (

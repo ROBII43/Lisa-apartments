@@ -4,6 +4,7 @@ import os
 import unittest
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from urllib.parse import parse_qs
 from urllib.error import HTTPError
 from unittest.mock import MagicMock, Mock, patch
 from zoneinfo import ZoneInfo
@@ -39,6 +40,217 @@ class EmailServiceTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertLessEqual(len(first), 255)
         self.assertNotIn("@", first)
+
+    @patch("email_service.requests.post")
+    def test_brevo_api_delivery_uses_encrypted_key_and_message_reference(
+        self, post
+    ):
+        encryption_key = email_service.Fernet.generate_key().decode("ascii")
+        response = Mock()
+        response.status_code = 201
+        response.json.return_value = {
+            "messageId": "<brevo-message-id@example.com>",
+        }
+        post.return_value = response
+        attachment = b"monthly report"
+        with patch.dict(
+            os.environ,
+            {"EMAIL_ENCRYPTION_KEY": encryption_key, "EMAIL_TIMEOUT": "18"},
+        ):
+            encrypted_key = email_service.encrypt_email_credential(
+                "test-brevo-secret"
+            )
+            result = email_service.send_email(
+                {
+                    "provider": "brevo",
+                    "_brevo_api_key_encrypted": encrypted_key,
+                    "sender_email": "sender@example.com",
+                    "sender_name": "Lisa Apartments",
+                    "reply_to_email": "replies@example.com",
+                },
+                "guest@example.net",
+                "Booking acknowledgement",
+                "<p>Booking received</p>",
+                "Booking received",
+                (("report.pdf", "application/pdf", attachment),),
+                idempotency_key="booking:123:received:recipient",
+            )
+
+        args, kwargs = post.call_args
+        self.assertEqual(args[0], "https://api.brevo.com/v3/smtp/email")
+        self.assertEqual(kwargs["headers"]["api-key"], "test-brevo-secret")
+        self.assertEqual(kwargs["headers"]["Accept"], "application/json")
+        self.assertEqual(kwargs["timeout"], (5, 18))
+        self.assertEqual(
+            kwargs["json"]["sender"],
+            {"name": "Lisa Apartments", "email": "sender@example.com"},
+        )
+        self.assertEqual(
+            kwargs["json"]["to"],
+            [{"email": "guest@example.net"}],
+        )
+        self.assertEqual(
+            kwargs["json"]["replyTo"],
+            {"email": "replies@example.com"},
+        )
+        self.assertEqual(
+            kwargs["json"]["attachment"],
+            [
+                {
+                    "name": "report.pdf",
+                    "content": base64.b64encode(attachment).decode("ascii"),
+                }
+            ],
+        )
+        self.assertEqual(
+            kwargs["json"]["headers"]["X-Mailin-custom"],
+            "booking:123:received:recipient",
+        )
+        self.assertEqual(result.provider, "brevo")
+        self.assertEqual(result.provider_message_id, "brevo-message-id@example.com")
+        self.assertEqual(result.http_status_code, 201)
+        self.assertEqual(result.delivery_status, "accepted")
+        response.close.assert_called_once()
+
+    @patch("email_service.requests.post")
+    @patch("email_service.requests.get")
+    def test_brevo_test_validates_active_sender_before_sending(
+        self, get, post
+    ):
+        encryption_key = email_service.Fernet.generate_key().decode("ascii")
+        sender_response = Mock()
+        sender_response.status_code = 200
+        sender_response.json.return_value = {
+            "senders": [{"email": "sender@example.com", "active": True}],
+        }
+        get.return_value = sender_response
+        send_response = Mock()
+        send_response.status_code = 201
+        send_response.json.return_value = {"messageId": "brevo-id"}
+        post.return_value = send_response
+
+        with patch.dict(os.environ, {"EMAIL_ENCRYPTION_KEY": encryption_key}):
+            encrypted_key = email_service.encrypt_email_credential("test-key")
+            result = email_service.send_email(
+                {
+                    "provider": "brevo",
+                    "_brevo_api_key_encrypted": encrypted_key,
+                    "sender_email": "sender@example.com",
+                },
+                "admin@example.net",
+                "Test",
+                "<p>Test</p>",
+                "Test",
+                validate_sender=True,
+            )
+
+        self.assertEqual(
+            get.call_args.args[0],
+            "https://api.brevo.com/v3/senders",
+        )
+        self.assertEqual(get.call_args.kwargs["headers"]["api-key"], "test-key")
+        sender_response.close.assert_called_once()
+        post.assert_called_once()
+        self.assertEqual(result.provider_message_id, "brevo-id")
+
+    @patch("email_service.requests.post")
+    def test_brevo_errors_capture_http_status_without_logging_api_key(self, post):
+        response = Mock()
+        response.status_code = 401
+        post.return_value = response
+        api_key = "private-brevo-key"
+        response.json.return_value = {"message": f"Rejected {api_key}"}
+        encryption_key = email_service.Fernet.generate_key().decode("ascii")
+
+        with patch.dict(os.environ, {"EMAIL_ENCRYPTION_KEY": encryption_key}):
+            encrypted_key = email_service.encrypt_email_credential(api_key)
+            with self.assertRaises(email_service.EmailDeliveryError) as raised:
+                email_service.send_email(
+                    {
+                        "provider": "brevo",
+                        "_brevo_api_key_encrypted": encrypted_key,
+                        "sender_email": "sender@example.com",
+                    },
+                    "guest@example.net",
+                    "Test",
+                    "<p>Test</p>",
+                    "Test",
+                )
+
+        self.assertEqual(raised.exception.http_status_code, 401)
+        self.assertNotIn(api_key, str(raised.exception))
+        self.assertIn("HTTP 401", str(raised.exception))
+        self.assertEqual(raised.exception.delivery_status, "rejected")
+        response.close.assert_called_once()
+
+    @patch("email_service.requests.post")
+    def test_brevo_rate_limit_and_server_errors_are_retryable(self, post):
+        encryption_key = email_service.Fernet.generate_key().decode("ascii")
+        with patch.dict(os.environ, {"EMAIL_ENCRYPTION_KEY": encryption_key}):
+            settings = {
+                "provider": "brevo",
+                "_brevo_api_key_encrypted": email_service.encrypt_email_credential(
+                    "test-key"
+                ),
+                "sender_email": "sender@example.com",
+            }
+            for status_code in (429, 503):
+                with self.subTest(status_code=status_code):
+                    response = Mock()
+                    response.status_code = status_code
+                    response.json.return_value = {"message": "Try again later"}
+                    post.return_value = response
+                    with self.assertRaises(
+                        email_service.EmailDeliveryError
+                    ) as raised:
+                        email_service.send_email(
+                            settings,
+                            "guest@example.net",
+                            "Test",
+                            "<p>Test</p>",
+                            "Test",
+                        )
+                    self.assertEqual(
+                        raised.exception.http_status_code,
+                        status_code,
+                    )
+                    self.assertEqual(
+                        raised.exception.delivery_status,
+                        "retryable",
+                    )
+
+    @patch("email_service.requests.post")
+    @patch("email_service.requests.get")
+    def test_brevo_test_refuses_unverified_sender_without_sending(self, get, post):
+        encryption_key = email_service.Fernet.generate_key().decode("ascii")
+        sender_response = Mock()
+        sender_response.status_code = 200
+        sender_response.json.return_value = {
+            "senders": [{"email": "other@example.com", "active": True}],
+        }
+        get.return_value = sender_response
+
+        with patch.dict(os.environ, {"EMAIL_ENCRYPTION_KEY": encryption_key}):
+            encrypted_key = email_service.encrypt_email_credential("test-key")
+            with self.assertRaisesRegex(
+                email_service.EmailDeliveryError,
+                "not active in Brevo",
+            ) as raised:
+                email_service.send_email(
+                    {
+                        "provider": "brevo",
+                        "_brevo_api_key_encrypted": encrypted_key,
+                        "sender_email": "sender@example.com",
+                    },
+                    "admin@example.net",
+                    "Test",
+                    "<p>Test</p>",
+                    "Test",
+                    validate_sender=True,
+                )
+        post.assert_not_called()
+        self.assertEqual(raised.exception.delivery_status, "sender_unverified")
+        sender_response.close.assert_called_once()
 
     @patch.dict(
         os.environ,
@@ -154,6 +366,99 @@ class EmailServiceTests(unittest.TestCase):
                         "<p>Message</p>",
                         "Message",
                     )
+
+    @patch.dict(os.environ, {"EMAIL_TIMEOUT": "17"})
+    @patch("email_service.urlopen")
+    def test_gmail_api_sends_using_encrypted_oauth_credentials(self, urlopen):
+        encryption_key = email_service.Fernet.generate_key().decode("ascii")
+        token_response = MagicMock()
+        token_response.read.return_value = b'{"access_token":"gmail-access-token"}'
+        token_response.__enter__.return_value = token_response
+        send_response = MagicMock()
+        send_response.read.return_value = b'{"id":"gmail-message-id"}'
+        send_response.__enter__.return_value = send_response
+        urlopen.side_effect = [token_response, send_response]
+
+        with patch.dict(
+            os.environ,
+            {"EMAIL_ENCRYPTION_KEY": encryption_key},
+        ):
+            settings = {
+                "provider": "gmail",
+                "sender_email": "owner@gmail.com",
+                "sender_name": "Lisa Apartments",
+                "_gmail_client_id_encrypted": email_service.encrypt_email_credential(
+                    "client-id"
+                ),
+                "_gmail_client_secret_encrypted": (
+                    email_service.encrypt_email_credential("client-secret")
+                ),
+                "_gmail_refresh_token_encrypted": (
+                    email_service.encrypt_email_credential("refresh-token")
+                ),
+            }
+            result = email_service.send_email(
+                settings,
+                "guest@example.net",
+                "Test subject",
+                "<p>Message</p>",
+                "Message",
+                (("report.txt", "text/plain", b"report contents"),),
+            )
+
+        token_request, gmail_request = (
+            call.args[0] for call in urlopen.call_args_list
+        )
+        self.assertEqual(
+            token_request.full_url,
+            "https://oauth2.googleapis.com/token",
+        )
+        self.assertEqual(urlopen.call_args_list[0].kwargs["timeout"], 17)
+        self.assertEqual(
+            parse_qs(token_request.data.decode("ascii")),
+            {
+                "client_id": ["client-id"],
+                "client_secret": ["client-secret"],
+                "refresh_token": ["refresh-token"],
+                "grant_type": ["refresh_token"],
+            },
+        )
+        self.assertEqual(
+            gmail_request.full_url,
+            "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+        )
+        self.assertEqual(
+            gmail_request.get_header("Authorization"),
+            "Bearer gmail-access-token",
+        )
+        gmail_payload = json.loads(gmail_request.data)
+        raw_message = base64.urlsafe_b64decode(
+            gmail_payload["raw"]
+            + "=" * (-len(gmail_payload["raw"]) % 4)
+        ).decode("utf-8")
+        self.assertIn("From: Lisa Apartments <owner@gmail.com>", raw_message)
+        self.assertIn("To: guest@example.net", raw_message)
+        self.assertIn("Subject: Test subject", raw_message)
+        self.assertIn("report.txt", raw_message)
+        self.assertEqual(result.provider, "gmail")
+        self.assertEqual(result.provider_message_id, "gmail-message-id")
+
+    @patch("email_service.urlopen")
+    def test_gmail_api_rejects_missing_oauth_credentials_without_request(
+        self, urlopen
+    ):
+        with self.assertRaisesRegex(RuntimeError, "credentials are incomplete"):
+            email_service.send_email(
+                {
+                    "provider": "gmail",
+                    "sender_email": "owner@gmail.com",
+                },
+                "guest@example.net",
+                "Test subject",
+                "<p>Message</p>",
+                "Message",
+            )
+        urlopen.assert_not_called()
 
     @patch("email_service.urlopen")
     def test_encrypted_dashboard_resend_key_overrides_environment_key(self, urlopen):
