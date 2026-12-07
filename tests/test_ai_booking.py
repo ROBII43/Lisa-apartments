@@ -42,7 +42,7 @@ class AiBookingTests(unittest.TestCase):
         arguments = {
             "guest_name": "Amina Guest",
             "guest_phone": "+254700000000",
-            "guest_email": None,
+            "guest_email": "amina@example.com",
             "apartment_id": 7,
             "check_in": (date.today() + timedelta(days=14)).isoformat(),
             "check_out": (date.today() + timedelta(days=17)).isoformat(),
@@ -274,6 +274,46 @@ class AiBookingTests(unittest.TestCase):
             },
         )
         self.assertEqual(sent["model"], "gpt-4o-mini")
+        self.assertIn("email address is required", sent["messages"][0]["content"])
+        prepare_tool = next(
+            tool["function"]
+            for tool in sent["tools"]
+            if tool["function"]["name"] == "prepare_booking_request"
+        )
+        self.assertEqual(
+            prepare_tool["parameters"]["properties"]["guest_email"]["type"],
+            "string",
+        )
+
+    def test_ai_booking_requires_a_valid_email_address(self):
+        cursor = AvailabilityCursor()
+
+        with self.assertRaisesRegex(ValueError, "valid email address"):
+            website._validate_ai_booking(
+                self.booking_arguments(guest_email=None),
+                cursor,
+            )
+        with self.assertRaisesRegex(ValueError, "valid email address"):
+            website._validate_ai_booking(
+                self.booking_arguments(guest_email="not-an-email"),
+                cursor,
+            )
+
+        booking, _ = website._validate_ai_booking(
+            self.booking_arguments(guest_email="guest@example.com"),
+            cursor,
+        )
+        self.assertEqual(booking["guest_email"], "guest@example.com")
+
+    def test_model_cannot_invent_missing_guest_email(self):
+        arguments = website._ai_booking_arguments_with_state(
+            self.booking_arguments(guest_email="invented@example.com"),
+            {},
+        )
+
+        self.assertIsNone(arguments["guest_email"])
+        with self.assertRaisesRegex(ValueError, "valid email address"):
+            website._validate_ai_booking(arguments, AvailabilityCursor())
 
     def test_chat_stages_then_submits_only_after_explicit_confirmation(self):
         class Repository:
@@ -421,7 +461,8 @@ class AiBookingTests(unittest.TestCase):
                 json={
                     "message": (
                         "My full name is John Doe, I'll be coming tomorrow to stay "
-                        "for a day. I'm coming alone. Any apartment can work."
+                        "for a day. I'm coming alone. Any apartment can work. "
+                        "My email is john@example.com."
                     ),
                 },
             )
@@ -435,6 +476,10 @@ class AiBookingTests(unittest.TestCase):
             self.assertEqual(context["booking_state"]["check_in"], "2026-12-07")
             self.assertEqual(context["booking_state"]["check_out"], "2026-12-08")
             self.assertEqual(context["booking_state"]["guests"], 1)
+            self.assertEqual(
+                context["booking_state"]["guest_email"],
+                "john@example.com",
+            )
             self.assertIsNone(context["booking_state"]["apartment_id"])
             self.assertEqual(
                 context["live_availability"]["available"][0]["price_per_night"],
@@ -443,6 +488,11 @@ class AiBookingTests(unittest.TestCase):
             persisted_state = json.loads(repository.booking_state)
             self.assertEqual(persisted_state["guest_name"], "John Doe")
             self.assertEqual(persisted_state["check_out"], "2026-12-08")
+            self.assertEqual(persisted_state["guest_email"], "john@example.com")
+            self.assertEqual(
+                json.loads(repository.booking_draft)["guest_email"],
+                "john@example.com",
+            )
 
             changed_dates = client.post(
                 "/api/ai/chat",
@@ -458,6 +508,10 @@ class AiBookingTests(unittest.TestCase):
             updated_context = ai_call.call_args.kwargs["conversation_context"]
             self.assertEqual(updated_context["booking_state"]["guest_name"], "John Doe")
             self.assertEqual(updated_context["booking_state"]["guests"], 1)
+            self.assertEqual(
+                updated_context["booking_state"]["guest_email"],
+                "john@example.com",
+            )
             self.assertEqual(
                 updated_context["booking_state"]["check_in"],
                 "2026-12-12",
