@@ -58,8 +58,17 @@ class AdminControlTests(unittest.TestCase):
     def test_role_permissions_are_restricted_by_role(self):
         self.assertTrue(website.role_can_access("super_admin", "admin_ai_settings"))
         self.assertTrue(website.role_can_access("booking_manager", "booking_status"))
+        self.assertTrue(
+            website.role_can_access("booking_manager", "export_accommodation_report")
+        )
         self.assertFalse(website.role_can_access("booking_manager", "delete_apartment"))
         self.assertTrue(website.role_can_access("content_manager", "update_settings"))
+        self.assertTrue(
+            website.role_can_access("content_manager", "update_apartment_category")
+        )
+        self.assertTrue(
+            website.role_can_access("content_manager", "update_apartment_room_status")
+        )
         self.assertFalse(website.role_can_access("content_manager", "booking_status"))
         self.assertTrue(website.role_can_access("auditor", "admin_audit_logs"))
         self.assertFalse(website.role_can_access("auditor", "update_log_retention"))

@@ -769,7 +769,7 @@ class BookingActionEmailTests(unittest.TestCase):
                 }
             if "SELECT id, booking_id, action, expires_at" in query:
                 self.result = self.token_record
-            elif "SELECT b.*, a.name AS apartment_name" in query:
+            elif "SELECT b.*," in query and "FROM bookings b" in query:
                 self.result = self.booking
             elif "UPDATE bookings SET status=" in query:
                 self.rowcount = 1

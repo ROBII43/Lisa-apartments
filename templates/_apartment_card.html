@@ -1,5 +1,7 @@
-<article class="apartment-card">
-  <div class="apartment-card-image">
+<article class="apartment-card category-card" id="category-{{ a.category_key }}">
+  {% set nightly_rate = a.effective_price_per_night|default(a.price_per_night|default(0, true), true) %}
+  {% set original_rate = a.original_price|default(a.price_per_night|default(0, true), true) %}
+  <div class="apartment-card-image category-card-image">
     {% if a.images %}
       <div class="image-carousel apartment-carousel" data-carousel data-interval="5500" role="region" aria-roledescription="carousel" aria-label="{{ a.name }} photos">
         {% for image in a.images %}
@@ -14,17 +16,36 @@
         {% endif %}
       </div>
     {% else %}
-      <div class="apartment-photo-placeholder" aria-hidden="true"><span>L</span><small>PHOTO GALLERY</small></div>
+      <div class="apartment-photo-placeholder" aria-hidden="true"><span>L</span><small>LISA APARTMENTS</small></div>
     {% endif %}
     <span class="image-label">TENWEK, KENYA</span>
-    <a class="image-arrow" href="{{ url_for('book', apartment_id=a.id) }}" aria-label="Enquire about {{ a.name }}">↗</a>
+    {% if a.discount_active %}
+      <span class="category-discount-badge">
+        {% if a.discount_type == 'percentage' %}{{ "{:g}".format(a.active_discount_value) }}% OFF{% else %}KSh {{ "{:,.0f}".format(a.active_discount_value) }} OFF{% endif %}
+      </span>
+    {% endif %}
   </div>
-  <div class="apartment-info">
+  <div class="apartment-info category-card-info">
     <div class="apartment-title-row">
-      <div><span class="eyebrow">A PLACE TO STAY</span><h3>{{ a.name }}</h3></div>
-      {% if a.price_per_night %}<div class="price-tag"><strong>KSh {{ "{:,.0f}".format(a.price_per_night) }}</strong><span>per night</span></div>{% endif %}
+      <div><span class="eyebrow">ROOM COLLECTION</span><h3>{{ a.name }}</h3></div>
+      <div class="price-tag">
+        {% if a.discount_active %}<del>KSh {{ "{:,.2f}".format(original_rate) }}</del>{% endif %}
+        <strong>KSh {{ "{:,.2f}".format(nightly_rate) }}</strong>
+        <span>per room / night</span>
+      </div>
     </div>
-    <p class="apartment-description">{{ a.description or 'A thoughtfully prepared space for a comfortable stay in Tenwek.' }}</p>
+    <div class="category-facts">
+      <span>Rooms {{ a.room_start }}–{{ a.room_end }}</span>
+      <span>{{ a.total_rooms }} rooms</span>
+      <span>Up to {{ a.capacity }} guests per room</span>
+    </div>
+    <p class="apartment-description" id="category-{{ a.category_key }}-details">{{ a.description or 'A comfortable place to stay in Tenwek.' }}</p>
+    {% if a.discount_active %}
+      <p class="category-discount-copy">
+        Save {% if a.discount_type == 'percentage' %}{{ "{:g}".format(a.active_discount_value) }}%{% else %}KSh {{ "{:,.2f}".format(a.active_discount_value) }}{% endif %}
+        per room each night through {{ a.discount_end_date }}.
+      </p>
+    {% endif %}
     {% if a.amenities %}
       <ul class="amenity-list">
         {% for amenity in a.amenities.split(',') %}
@@ -32,8 +53,10 @@
         {% endfor %}
       </ul>
     {% endif %}
-    {% if a.capacity %}<p class="capacity-note">Sleeps up to {{ a.capacity }} {% if a.capacity == 1 %}guest{% else %}guests{% endif %}</p>{% endif %}
-    {% if not a.price_per_night %}<p class="rate-note">Ask us for current rates</p>{% endif %}
-    <a class="card-link" href="{{ url_for('book', apartment_id=a.id) }}">Enquire about this apartment <span aria-hidden="true">↗</span></a>
+    <div class="category-card-actions">
+      <a class="small-btn" href="#category-{{ a.category_key }}-details">View details</a>
+      <a class="small-btn" href="{{ url_for('book', apartment_id=a.id) }}#check-in">Check availability</a>
+      <a class="btn btn-dark" href="{{ url_for('book', apartment_id=a.id) }}#guest-name">Book now <span aria-hidden="true">↗</span></a>
+    </div>
   </div>
 </article>

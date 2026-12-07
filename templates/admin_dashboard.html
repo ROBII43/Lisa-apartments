@@ -71,50 +71,67 @@
 
   {% if session.admin_role in ['super_admin','content_manager'] %}
   <section class="admin-panel" id="apartments">
-    <div class="admin-panel-heading"><div><span class="eyebrow">YOUR ACCOMMODATION</span><h2>Apartment listings</h2></div><span class="admin-count">{{ apartments|length }} listings</span></div>
-    <p class="admin-panel-note">Add and update property details, rates, amenities and Cloudinary photo galleries. Listings marked hidden will not appear on the public website.</p>
+    <div class="admin-panel-heading"><div><span class="eyebrow">YOUR ACCOMMODATION</span><h2>Room categories</h2></div><span class="admin-count">{{ apartments|length }} categories</span></div>
+    <p class="admin-panel-note">Manage the two public room categories, room ranges, live rates and room-level operating status. Original apartment and booking records remain preserved.</p>
     <div class="admin-apartment-grid">
       {% for a in apartments %}
         <article class="admin-apartment-card">
-          <div class="admin-apartment-header"><div><h3>{{ a.name }}</h3><span class="status {{ 'status-active' if a.is_active else 'status-hidden' }}">{{ 'Visible on site' if a.is_active else 'Hidden from site' }}</span></div><span class="admin-id">#{{ a.id }}</span></div>
-          <form method="post" action="{{ url_for('update_apartment', apartment_id=a.id) }}" class="admin-edit-form">
+          <div class="admin-apartment-header"><div><h3>{{ a.name }}</h3><span class="status {{ 'status-active' if a.is_active else 'status-hidden' }}">{{ 'Visible on site' if a.is_active else 'Hidden from site' }}</span></div><span class="admin-id">{{ a.total_rooms }} rooms</span></div>
+          <form method="post" action="{{ url_for('update_apartment_category', category_id=a.id) }}" class="admin-edit-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <label>Apartment name<input name="name" value="{{ a.name }}" required maxlength="150"></label>
+            <label>Category name<input name="name" value="{{ a.name }}" required maxlength="150"></label>
             <label>Nightly rate (KSh)<input name="price_per_night" type="number" min="0" step="0.01" value="{{ a.price_per_night }}" required></label>
+            <label>Starting room number<input name="room_start" type="number" min="1" max="99999" value="{{ a.room_start }}" required></label>
+            <label>Ending room number<input name="room_end" type="number" min="1" max="99999" value="{{ a.room_end }}" required></label>
+            <p class="admin-panel-note">Room count: <strong data-room-total>{{ a.total_rooms }}</strong></p>
             <label>Maximum guests<select name="capacity">{% for n in range(1,21) %}<option value="{{ n }}" {% if a.capacity == n %}selected{% endif %}>{{ n }}</option>{% endfor %}</select></label>
             <label class="admin-field-full">Amenities, separated by commas<input name="amenities" value="{{ a.amenities or '' }}" placeholder="Wi-Fi, kitchen, parking"></label>
             <label class="admin-field-full">Description<textarea name="description" rows="3">{{ a.description or '' }}</textarea></label>
-            <button class="small-btn">Save apartment</button>
+            <fieldset class="admin-field-full discount-settings">
+              <legend>Discount settings</legend>
+              <label class="checkbox-label"><input type="checkbox" name="discount_enabled" value="1" {% if a.discount_enabled %}checked{% endif %}> Enable discount</label>
+              <div class="admin-edit-form">
+                <label>Discount type<select name="discount_type"><option value="percentage" {% if a.discount_type == 'percentage' %}selected{% endif %}>Percentage</option><option value="fixed" {% if a.discount_type == 'fixed' %}selected{% endif %}>Fixed amount (KSh)</option></select></label>
+                <label>Discount value<input name="discount_value" type="number" min="0" step="0.01" value="{{ a.discount_value or 0 }}"></label>
+                <label>Start date<input name="discount_start_date" type="date" value="{{ a.discount_start_date or '' }}"></label>
+                <label>Expiry date<input name="discount_end_date" type="date" value="{{ a.discount_end_date or '' }}"></label>
+              </div>
+              <p>Original: <strong>KSh {{ "{:,.2f}".format(a.original_price) }}</strong> · Current rate: <strong>KSh {{ "{:,.2f}".format(a.effective_price_per_night) }}</strong>{% if a.discount_active %} · Discount active{% endif %}</p>
+            </fieldset>
+            <label class="checkbox-label admin-field-full"><input type="checkbox" name="is_active" value="1" {% if a.is_active %}checked{% endif %}> Published on public website</label>
+            <button class="small-btn">Save category</button>
           </form>
           <div class="admin-gallery-strip">
             {% for image in a.images %}
               <div class="admin-gallery-thumb"><img src="{{ uploaded_image_url(image.image_path, width=240, height=160, crop='fill') }}" alt="{{ a.name }} apartment in Tenwek, Bomet County — photo {{ loop.index }}" width="240" height="160" loading="lazy" decoding="async" onerror="this.onerror=null;this.src='{{ url_for('static', filename='images/image-fallback.svg') }}'"><span>Photo {{ loop.index }}</span><form method="post" enctype="multipart/form-data" action="{{ url_for('replace_uploaded_image', image_kind='apartment', image_id=image.id) }}" class="admin-replace-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="file" name="image" accept=".jpg,.jpeg,.png,.webp,.gif,.avif,image/jpeg,image/png,image/webp,image/gif,image/avif" aria-label="Select replacement photo" required><button class="small-btn">Replace</button></form><form method="post" action="{{ url_for('delete_apartment_image', image_id=image.id) }}" data-confirm="Delete this apartment photo?"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="admin-danger">Remove</button></form></div>
-            {% else %}<p class="gallery-empty-note">No photos yet. Upload images to Cloudinary for the apartment slideshow.</p>{% endfor %}
+            {% else %}            <p class="gallery-empty-note">No photos yet. Upload category photos to Cloudinary.</p>{% endfor %}
           </div>
           <form method="post" enctype="multipart/form-data" action="{{ url_for('upload_apartment_images', apartment_id=a.id) }}" class="admin-upload-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <label>Add apartment photos<input type="file" name="images" accept=".jpg,.jpeg,.png,.webp,.gif,.avif,image/jpeg,image/png,image/webp,image/gif,image/avif" multiple required></label>
+            <label>Add category photos<input type="file" name="images" accept=".jpg,.jpeg,.png,.webp,.gif,.avif,image/jpeg,image/png,image/webp,image/gif,image/avif" multiple required></label>
             <small>JPG, PNG, WebP, GIF or AVIF · up to 8 photos per upload · 8 MB each</small>
             <button class="small-btn">Upload photos</button>
           </form>
-          <div class="admin-card-actions">
-            <form method="post" action="{{ url_for('toggle_apartment', apartment_id=a.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-dark">{{ 'Hide listing' if a.is_active else 'Show listing' }}</button></form>
-            <form method="post" action="{{ url_for('delete_apartment', apartment_id=a.id) }}" data-confirm="Delete this apartment? Booking records will be kept."><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="admin-danger">Delete</button></form>
+          <div class="admin-room-management">
+            <h4>Individual room status</h4>
+            <div class="room-status-grid">
+              {% for room in a.rooms %}
+                <form method="post" action="{{ url_for('update_apartment_room_status', room_id=room.id) }}" class="room-status-item">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <strong>Room {{ room.room_number }}</strong>
+                  <small>{{ room.booking_count }} booking{{ '' if room.booking_count == 1 else 's' }} on record</small>
+                  <select name="status" aria-label="Status for room {{ room.room_number }}">
+                    {% for status in room_statuses %}<option value="{{ status }}" {% if room.status == status %}selected{% endif %}>{{ status }}</option>{% endfor %}
+                  </select>
+                  <button class="small-btn">Save</button>
+                </form>
+              {% else %}<p class="gallery-empty-note">No rooms are configured in this range.</p>{% endfor %}
+            </div>
           </div>
+          <div class="admin-card-actions"><a class="btn btn-outline-dark" href="{{ url_for('apartments_page') }}#category-{{ a.category_key }}" target="_blank" rel="noopener">Preview listing</a></div>
         </article>
-      {% else %}<div class="table-empty">No apartments have been added yet.</div>{% endfor %}
+      {% else %}<div class="table-empty">Room categories have not been initialized.</div>{% endfor %}
     </div>
-    <details class="admin-add-details"><summary><span>Add another apartment</span><span aria-hidden="true">+</span></summary>
-      <form method="post" action="{{ url_for('add_apartment') }}" class="admin-edit-form">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <label>Apartment name<input name="name" maxlength="150" required placeholder="e.g. Garden Suite"></label>
-        <label>Nightly rate (KSh)<input name="price_per_night" type="number" min="0" step="0.01" required placeholder="4500"></label>
-        <label>Maximum guests<select name="capacity">{% for n in range(1,21) %}<option value="{{ n }}">{{ n }}</option>{% endfor %}</select></label>
-        <label class="admin-field-full">Amenities, separated by commas<input name="amenities" placeholder="Wi-Fi, kitchen, parking"></label>
-        <label class="admin-field-full">Description<textarea name="description" rows="3" placeholder="Describe this apartment for guests."></textarea></label>
-        <button class="btn btn-dark">Add apartment <span aria-hidden="true">↗</span></button>
-      </form>
-    </details>
   </section>
   {% endif %}
 
@@ -142,6 +159,7 @@
       <button class="small-btn">Apply filters</button>
       <a class="small-btn report-export-link" href="{{ url_for('export_report', file_format='xlsx', period=report_period_name, start=request.args.get('start',''), end=request.args.get('end','')) }}">Export Excel</a>
       <a class="small-btn report-export-link" href="{{ url_for('export_report', file_format='pdf', period=report_period_name, start=request.args.get('start',''), end=request.args.get('end','')) }}">Export PDF</a>
+      <a class="small-btn report-export-link" href="{{ url_for('export_accommodation_report', period=report_period_name, start=request.args.get('start',''), end=request.args.get('end','')) }}">Export accommodation Excel</a>
       <button class="small-btn" type="button" onclick="window.print()">Print</button>
     </form>
     <div class="stats report-summary">
@@ -160,7 +178,25 @@
       <div><span>Booked room nights (not verified occupancy)</span><strong>{{ report.occupied_room_nights }}</strong></div>
       <div><span>Payments received</span><strong>Not tracked</strong></div>
     </div>
-    <p class="admin-panel-note">Booking value is based on the saved nightly rate at request time; it is not money received. Historical requests without a saved value are excluded. There is no payment ledger or apartment inventory total, so actual receipts and occupancy percentage are not reported.</p>
+    <p class="admin-panel-note">Booking value is based on the saved nightly rate at request time; it is not money received. Historical requests without a saved value are excluded. Actual payment receipts are not tracked.</p>
+    <div class="admin-panel-heading accommodation-report-heading"><div><span class="eyebrow">ROOM INVENTORY</span><h3>Accommodation performance</h3></div><span class="admin-count">{{ accommodation_report.period_start }} – {{ accommodation_report.period_end }}</span></div>
+    <div class="stats report-summary accommodation-report-summary">
+      <div><span>Total rooms</span><strong>{{ accommodation_report.total_rooms }}</strong></div>
+      <div><span>Available now</span><strong>{{ accommodation_report.rooms_available }}</strong></div>
+      <div><span>Occupied now</span><strong>{{ accommodation_report.rooms_occupied }}</strong></div>
+      <div><span>Under maintenance</span><strong>{{ accommodation_report.rooms_under_maintenance }}</strong></div>
+    </div>
+    <div class="table-scroll"><table><thead><tr><th>Category</th><th>Total rooms</th><th>Available</th><th>Occupied</th><th>Reserved</th><th>Maintenance</th><th>Inactive</th><th>Bookings</th><th>Revenue*</th><th>Discounted bookings</th><th>Occupancy</th></tr></thead><tbody>
+      {% for item in accommodation_report.categories %}
+        <tr><td>{{ item.name }}</td><td>{{ item.total_rooms }}</td><td>{{ item.rooms_available }}</td><td>{{ item.rooms_occupied }}</td><td>{{ item.rooms_reserved }}</td><td>{{ item.rooms_under_maintenance }}</td><td>{{ item.rooms_inactive }}</td><td>{{ item.bookings }}</td><td>KSh {{ "{:,.2f}".format(item.revenue) }}</td><td>{{ item.discounted_bookings }}</td><td>{{ item.occupancy_rate }}%</td></tr>
+      {% else %}<tr><td colspan="11" class="table-empty">Room categories have not been initialized.</td></tr>{% endfor %}
+    </tbody></table></div>
+    <p class="admin-panel-note">*Revenue includes confirmed, approved or completed requests created during this report period. Occupancy is based on booked room-nights and rentable inventory; it is not a payment-reconciliation figure.</p>
+    <h3>Monthly accommodation revenue</h3>
+    <div class="table-scroll"><table><thead><tr><th>Category</th><th>Stay month</th><th>Revenue (KSh)</th></tr></thead><tbody>
+      {% for item in accommodation_report.monthly_revenue %}<tr><td>{{ item.category }}</td><td>{{ item.month }}</td><td>KSh {{ "{:,.2f}".format(item.revenue) }}</td></tr>
+      {% else %}<tr><td colspan="3" class="table-empty">No confirmed accommodation revenue in this period.</td></tr>{% endfor %}
+    </tbody></table></div>
     <div class="report-charts">
       <div><h3>Booking trend by month</h3>
         {% for item in report.trend_rows %}

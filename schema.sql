@@ -18,7 +18,28 @@ CREATE TABLE IF NOT EXISTS apartments (
   image_url TEXT,
   amenities TEXT,
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  category_key VARCHAR(32) NULL,
+  room_start INT NULL,
+  room_end INT NULL,
+  discount_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  discount_type VARCHAR(20) NULL,
+  discount_value DECIMAL(10,2) NOT NULL DEFAULT 0,
+  discount_start_date DATE NULL,
+  discount_end_date DATE NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY idx_apartments_category_key (category_key)
+);
+
+CREATE TABLE IF NOT EXISTS apartment_rooms (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  room_number INT NOT NULL UNIQUE,
+  category_id INT NOT NULL,
+  status ENUM('Available','Occupied','Reserved','Under maintenance','Inactive')
+    NOT NULL DEFAULT 'Available',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_apartment_room_category
+    FOREIGN KEY (category_id) REFERENCES apartments(id) ON DELETE RESTRICT,
+  INDEX idx_apartment_rooms_category_status (category_id, status, room_number)
 );
 
 CREATE TABLE IF NOT EXISTS bookings (
@@ -28,6 +49,7 @@ CREATE TABLE IF NOT EXISTS bookings (
   guest_phone VARCHAR(40) NOT NULL,
   guest_email VARCHAR(150),
   apartment_id INT NULL,
+  room_id INT NULL,
   check_in DATE NOT NULL,
   check_in_time TIME NULL,
   check_out DATE NOT NULL,
@@ -35,9 +57,14 @@ CREATE TABLE IF NOT EXISTS bookings (
   guests INT NOT NULL DEFAULT 1,
   notes TEXT,
   booking_value DECIMAL(10,2) NULL,
+  original_booking_value DECIMAL(10,2) NULL,
+  discount_amount DECIMAL(10,2) NULL,
+  discounted_booking BOOLEAN NOT NULL DEFAULT FALSE,
   status ENUM('Pending','Confirmed','Approved','Rejected','Cancelled','Completed') NOT NULL DEFAULT 'Pending',
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT fk_booking_apartment FOREIGN KEY (apartment_id) REFERENCES apartments(id) ON DELETE SET NULL
+  CONSTRAINT fk_booking_apartment FOREIGN KEY (apartment_id) REFERENCES apartments(id) ON DELETE SET NULL,
+  CONSTRAINT fk_booking_room FOREIGN KEY (room_id) REFERENCES apartment_rooms(id) ON DELETE SET NULL,
+  INDEX idx_booking_room_dates (room_id, status, check_in, check_out)
 );
 
 CREATE TABLE IF NOT EXISTS enquiries (

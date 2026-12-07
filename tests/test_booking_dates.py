@@ -20,10 +20,33 @@ class AvailabilityCursor:
 
     def execute(self, query, params=()):
         self.queries.append((query, params))
-        if query.startswith("SELECT id, name, capacity, price_per_night"):
-            self.rows = list(self.apartments)
+        if query.startswith("SELECT * FROM apartments"):
+            self.rows = [
+                {
+                    **apartment,
+                    "category_key": "standard",
+                    "room_start": 1,
+                    "room_end": 20,
+                    "is_active": 1,
+                    "discount_enabled": 0,
+                    "discount_type": None,
+                    "discount_value": Decimal("0"),
+                    "discount_start_date": None,
+                    "discount_end_date": None,
+                }
+                for apartment in self.apartments
+            ]
+        elif query.startswith("SELECT r.id, r.room_number FROM apartment_rooms"):
+            category_id = params[0]
+            self.rows = [
+                {"id": apartment["id"], "room_number": apartment["id"]}
+                for apartment in self.apartments
+                if apartment["id"] == category_id
+            ]
         elif query.startswith("SELECT id FROM bookings"):
             self.rows = [(1,)] if params[0] in self.busy_ids else []
+        elif query.startswith("SELECT id, name, capacity, price_per_night"):
+            self.rows = list(self.apartments)
         else:
             self.rows = []
 
@@ -181,6 +204,19 @@ class BookingDateTests(unittest.TestCase):
         self.assertEqual(result["check_in"], "2026-12-12")
         self.assertEqual(result["check_out"], "2026-12-13")
         self.assertEqual(result["guests"], 1)
+        self.assertIsNone(result["apartment_id"])
+
+    def test_missing_category_preference_defaults_to_any_available_category(self):
+        result = website._ai_booking_arguments_with_state(
+            {
+                "apartment_id": 7,
+                "check_in": "2026-12-12",
+                "check_out": "2026-12-13",
+                "guests": 1,
+            },
+            {},
+        )
+
         self.assertIsNone(result["apartment_id"])
 
     def test_live_availability_includes_prices_facilities_and_conflicts(self):

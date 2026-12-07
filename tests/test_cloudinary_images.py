@@ -78,12 +78,14 @@ class FakeCursor:
 class FakeConnection:
     def __init__(self):
         self.cursor_instance = FakeCursor()
+        self.cursors = []
         self.committed = False
 
     def cursor(self, **_kwargs):
         self.cursor_instance = FakeCursor(
             dictionary=_kwargs.get("dictionary", False)
         )
+        self.cursors.append(self.cursor_instance)
         return self.cursor_instance
 
     def commit(self):
@@ -146,7 +148,11 @@ class CloudinaryImageWorkflowTests(unittest.TestCase):
             cloudinary_upload.call_args.kwargs["folder"],
             "lisa-apartments/rooms/42",
         )
-        inserted = connections[2].cursor_instance.batch
+        inserted = next(
+            cursor.batch
+            for cursor in connections[2].cursors
+            if cursor.batch
+        )
         self.assertEqual(
             inserted[0][1:3],
             (
@@ -213,8 +219,14 @@ class CloudinaryImageWorkflowTests(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 302)
-        update_query = connections[2].cursor_instance.executed[0][0]
-        self.assertIn("UPDATE `apartment_images`", update_query)
+        executed_queries = [
+            query
+            for cursor in connections[2].cursors
+            for query, _params in cursor.executed
+        ]
+        self.assertTrue(
+            any("UPDATE `apartment_images`" in query for query in executed_queries)
+        )
         self.assertTrue(connections[2].committed)
         remove_old.assert_called_once_with(
             "uploads/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg",

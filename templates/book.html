@@ -6,7 +6,7 @@
   <div class="page-hero-inner">
     <span class="eyebrow"><span class="eyebrow-line"></span> START PLANNING</span>
     <h1>Let's make it <em>easy.</em></h1>
-    <p>Share a few details about your visit. Our team will check availability and get back to you.</p>
+    <p>Choose a room collection and share your dates, or leave “I'm open to options” selected if you do not have a preference. We will check both categories and their individual room inventory.</p>
   </div>
 </section>
 <section class="booking-layout section">
@@ -21,7 +21,7 @@
       <label for="guest-name">Full name <span class="required-mark">*</span><input id="guest-name" name="guest_name" required autocomplete="name" placeholder="Your name"></label>
       <label for="guest-phone">Phone or WhatsApp <span class="required-mark">*</span><input id="guest-phone" name="guest_phone" type="tel" required autocomplete="tel" placeholder="How can we reach you?"></label>
       <label for="guest-email">Email address<input id="guest-email" type="email" name="guest_email" autocomplete="email" placeholder="name@example.com"></label>
-      <label for="apartment-id">Apartment<select id="apartment-id" name="apartment_id"><option value="">I'm open to options</option>{% for a in apartments %}<option value="{{ a.id }}" {% if request.args.get('apartment_id') == a.id|string %}selected{% endif %}>{{ a.name }}</option>{% endfor %}</select></label>
+      <label for="apartment-id">Room category<select id="apartment-id" name="apartment_id"><option value="" {% if not request.args.get('apartment_id') %}selected{% endif %}>I'm open to options</option>{% for a in apartments %}<option value="{{ a.id }}" {% if request.args.get('apartment_id') == a.id|string %}selected{% endif %}>{{ a.name }} · KSh {{ "{:,.2f}".format(a.effective_price_per_night) }} per room/night</option>{% endfor %}</select></label>
       <label for="check-in">Check-in <span class="required-mark">*</span><input id="check-in" type="date" name="check_in" min="{{ nairobi_today_iso() }}" required></label>
       <label for="check-out">Check-out <span class="required-mark">*</span><input id="check-out" type="date" name="check_out" min="{{ nairobi_today_iso() }}" required></label>
       <label for="check-in-time">Check-in time (optional)<input id="check-in-time" type="time" name="check_in_time" step="60"></label>

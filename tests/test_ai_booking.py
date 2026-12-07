@@ -19,14 +19,40 @@ class AvailabilityCursor:
         self.rows = []
 
     def execute(self, query, params=()):
-        if query.startswith("SELECT id, name, capacity, price_per_night"):
+        if query.startswith("SELECT * FROM apartments"):
+            apartment_id = params[0] if params else None
+            self.rows = [
+                {
+                    **room,
+                    "category_key": "standard",
+                    "room_start": 1,
+                    "room_end": 20,
+                    "is_active": 1,
+                    "discount_enabled": 0,
+                    "discount_type": None,
+                    "discount_value": Decimal("0"),
+                    "discount_start_date": None,
+                    "discount_end_date": None,
+                    "amenities": "Wi-Fi",
+                }
+                for room in self.rooms
+                if apartment_id is None or room["id"] == apartment_id
+            ]
+        elif query.startswith("SELECT r.id, r.room_number FROM apartment_rooms"):
+            category_id = params[0]
+            self.rows = [
+                {"id": room["id"], "room_number": room["id"]}
+                for room in self.rooms
+                if room["id"] == category_id
+            ]
+        elif query.startswith("SELECT id FROM bookings"):
+            self.rows = [(1,)] if params[0] in self.busy_ids else []
+        elif query.startswith("SELECT id, name, capacity, price_per_night"):
             apartment_id = params[0] if params else None
             self.rows = [
                 room for room in self.rooms
                 if apartment_id is None or room["id"] == apartment_id
             ]
-        elif query.startswith("SELECT id FROM bookings"):
-            self.rows = [(1,)] if params[0] in self.busy_ids else []
         else:
             self.rows = []
 
@@ -64,7 +90,7 @@ class AiBookingTests(unittest.TestCase):
         self.assertEqual(selected["name"], "Room 7")
         self.assertEqual(booking["guests"], 2)
 
-        with self.assertRaisesRegex(ValueError, "No listed apartments"):
+        with self.assertRaisesRegex(ValueError, "No room categories"):
             website._validate_ai_booking(
                 self.booking_arguments(guests=3, apartment_id=None),
                 cursor,
@@ -87,11 +113,78 @@ class AiBookingTests(unittest.TestCase):
             ],
             busy_ids={7},
         )
-        with self.assertRaisesRegex(ValueError, "unavailable or too small"):
+        with self.assertRaisesRegex(ValueError, "no suitable available room"):
             website._validate_ai_booking(
                 self.booking_arguments(),
                 busy_cursor,
             )
+
+    def test_pending_booking_assigns_a_room_and_snapshots_discounted_total(self):
+        class BookingCursor(AvailabilityCursor):
+            def __init__(self, busy_ids=()):
+                super().__init__(busy_ids=busy_ids)
+                self.inserted_booking = None
+                self.lastrowid = 91
+
+            def execute(self, query, params=()):
+                if query.startswith("INSERT INTO bookings"):
+                    self.inserted_booking = params
+                    return
+                if query.startswith("INSERT INTO booking_status_history"):
+                    return
+                super().execute(query, params)
+
+        today = date(2026, 12, 7)
+        booking = {
+            "guest_name": "Amina Guest",
+            "guest_phone": "+254700000000",
+            "guest_email": "amina@example.com",
+            "apartment_id": 7,
+            "check_in": date(2026, 12, 8),
+            "check_in_time": None,
+            "check_out": date(2026, 12, 10),
+            "check_out_time": None,
+            "guests": 2,
+            "notes": None,
+        }
+        selected = {
+            "id": 7,
+            "name": "Standard Rooms",
+            "price_per_night": Decimal("4000.00"),
+            "discount_enabled": True,
+            "discount_type": "percentage",
+            "discount_value": Decimal("10.00"),
+            "discount_start_date": today,
+            "discount_end_date": today,
+        }
+
+        cursor = BookingCursor()
+        with patch.object(website, "nairobi_today", return_value=today):
+            booking_id, _reference, booking_value = website.insert_pending_booking(
+                cursor,
+                dict(booking),
+                selected,
+            )
+
+        self.assertEqual(booking_id, 91)
+        self.assertEqual(booking_value, Decimal("7200.00"))
+        self.assertEqual(cursor.inserted_booking[5], 7)
+        self.assertEqual(cursor.inserted_booking[12:16], (
+            Decimal("7200.00"),
+            Decimal("8000.00"),
+            Decimal("800.00"),
+            True,
+        ))
+
+        overlapping_cursor = BookingCursor(busy_ids={7})
+        with patch.object(website, "nairobi_today", return_value=today):
+            with self.assertRaisesRegex(ValueError, "No rooms are currently available"):
+                website.insert_pending_booking(
+                    overlapping_cursor,
+                    dict(booking),
+                    selected,
+                )
+        self.assertIsNone(overlapping_cursor.inserted_booking)
 
     def test_confirmation_requires_an_explicit_confirmation_message(self):
         self.assertEqual(website._ai_confirmation_intent("CONFIRM"), "confirm")
@@ -332,6 +425,15 @@ class AiBookingTests(unittest.TestCase):
                     "capacity": 2,
                     "price_per_night": Decimal("4000.00"),
                     "amenities": "Wi-Fi",
+                    "category_key": "standard",
+                    "room_start": 1,
+                    "room_end": 20,
+                    "is_active": 1,
+                    "discount_enabled": 0,
+                    "discount_type": None,
+                    "discount_value": Decimal("0"),
+                    "discount_start_date": None,
+                    "discount_end_date": None,
                 }
 
             def connect(self):
@@ -363,6 +465,10 @@ class AiBookingTests(unittest.TestCase):
                     })
                 elif query.startswith("SELECT id, name, description"):
                     self.rows = [self.repository.apartment]
+                elif query.startswith("SELECT * FROM apartments"):
+                    self.rows = [self.repository.apartment]
+                elif query.startswith("SELECT r.id, r.room_number FROM apartment_rooms"):
+                    self.rows = [{"id": 7, "room_number": 7}]
                 elif query.startswith("SELECT question, answer FROM faqs"):
                     self.rows = []
                 elif query.startswith("SELECT message FROM ai_messages"):

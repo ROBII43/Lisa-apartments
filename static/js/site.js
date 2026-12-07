@@ -39,6 +39,23 @@ document.addEventListener("DOMContentLoaded", () => {
     updateReasonRequirement();
   });
 
+  document.querySelectorAll("form.admin-edit-form").forEach((form) => {
+    const start = form.querySelector('input[name="room_start"]');
+    const end = form.querySelector('input[name="room_end"]');
+    const total = form.querySelector("[data-room-total]");
+    if (!start || !end || !total) return;
+    const updateRoomTotal = () => {
+      const first = Number(start.value);
+      const last = Number(end.value);
+      total.textContent = Number.isInteger(first) && Number.isInteger(last) && first >= 1 && last >= first
+        ? String(last - first + 1)
+        : "0";
+    };
+    start.addEventListener("input", updateRoomTotal);
+    end.addEventListener("input", updateRoomTotal);
+    updateRoomTotal();
+  });
+
   const reportSearch = document.querySelector("[data-report-search]");
   const reportTable = document.querySelector("[data-report-table]");
   if (reportSearch && reportTable) {
@@ -152,7 +169,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const availabilityStatus = document.querySelector("#availability-status");
   const apartmentSelect = document.querySelector("#apartment-id");
-  if (checkIn && checkOut && availabilityStatus && apartmentSelect) {
+  const guestCount = document.querySelector("#guest-count");
+  if (checkIn && checkOut && availabilityStatus && apartmentSelect && guestCount) {
     let availabilityTimer;
     const checkAvailability = () => {
       window.clearTimeout(availabilityTimer);
@@ -166,6 +184,7 @@ document.addEventListener("DOMContentLoaded", () => {
           check_in: checkIn.value,
           check_out: checkOut.value,
           apartment_id: apartmentSelect.value,
+          guests: guestCount.value,
         });
         availabilityStatus.textContent = "Checking availability...";
         availabilityStatus.className = "availability-status is-loading";
@@ -174,14 +193,25 @@ document.addEventListener("DOMContentLoaded", () => {
           const data = await response.json();
           if (!response.ok) throw new Error(data.error || "Unable to check availability.");
           if (apartmentSelect.value) {
-            const isAvailable = data.available.some((item) => String(item.id) === apartmentSelect.value);
-            availabilityStatus.textContent = isAvailable
-              ? "Your selected apartment is available for these dates."
-              : "This apartment is unavailable for these dates. Try another apartment.";
-            availabilityStatus.className = `availability-status ${isAvailable ? "is-available" : "is-unavailable"}`;
+            const category = [...data.available, ...data.unavailable]
+              .find((item) => String(item.id) === apartmentSelect.value);
+            const availableRooms = category?.available_room_count || 0;
+            availabilityStatus.textContent = availableRooms
+              ? `${availableRooms} room${availableRooms === 1 ? "" : "s"} available for ${data.nights} night${data.nights === 1 ? "" : "s"} · estimated total KSh ${Number(category.estimated_total).toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`
+              : "No rooms in this category are available for these dates and guest count.";
+            availabilityStatus.className = `availability-status ${availableRooms ? "is-available" : "is-unavailable"}`;
           } else {
-            availabilityStatus.textContent = `${data.available.length} apartment${data.available.length === 1 ? "" : "s"} available for ${data.nights} night${data.nights === 1 ? "" : "s"}.`;
-            availabilityStatus.className = "availability-status is-available";
+            const choices = data.available.map((category) => {
+              const rate = Number(category.estimated_total).toLocaleString("en-KE", {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              });
+              return `${category.name}: ${category.available_room_count} available, KSh ${rate} total`;
+            });
+            availabilityStatus.textContent = choices.length
+              ? `For ${data.nights} night${data.nights === 1 ? "" : "s"}: ${choices.join(" · ")}.`
+              : "No room categories are available for these dates and guest count.";
+            availabilityStatus.className = `availability-status ${choices.length ? "is-available" : "is-unavailable"}`;
           }
         } catch (error) {
           availabilityStatus.textContent = error.message;
@@ -192,6 +222,7 @@ document.addEventListener("DOMContentLoaded", () => {
     checkIn.addEventListener("change", checkAvailability);
     checkOut.addEventListener("change", checkAvailability);
     apartmentSelect.addEventListener("change", checkAvailability);
+    guestCount.addEventListener("change", checkAvailability);
   }
 });
 

@@ -183,6 +183,16 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .empty-card h3 { max-width: 330px; }
 .empty-card p { max-width: 390px; color: var(--muted); font-size: 12px; }
 .empty-mark { position: absolute; top: 22px; right: 25px; color: #d6c5a6; font: 500 90px/.9 var(--serif); }
+.category-card-image { height: clamp(250px, 30vw, 390px); }
+.category-card-info { padding: clamp(20px, 3vw, 30px); }
+.category-facts { display: flex; flex-wrap: wrap; gap: 7px; margin: 13px 0 2px; }
+.category-facts span { padding: 6px 9px; border: 1px solid var(--line); color: var(--ink-soft); font-size: 8px; }
+.category-discount-badge { position: absolute; top: 15px; right: 15px; z-index: 3; padding: 8px 11px; background: var(--gold-dark); color: white; font-size: 8px; font-weight: 700; letter-spacing: .08em; }
+.price-tag del { color: var(--muted); font-size: 9px; }
+.category-discount-copy { margin: -7px 0 15px; color: var(--gold-dark); font-size: 9px; font-weight: 600; }
+.category-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 15px; border-top: 1px solid var(--line); }
+.category-card-actions .small-btn, .category-card-actions .btn { min-height: 36px; display: inline-flex; align-items: center; justify-content: center; padding: 0 11px; text-decoration: none; font-size: 8px; }
+.category-card-actions .btn { margin-left: auto; }
 
 .experience-section { min-height: 530px; display: grid; grid-template-columns: 1fr 1fr; background: var(--ink); color: var(--white); }
 .experience-gallery { position: relative; min-height: 530px; overflow: hidden; }
@@ -621,6 +631,21 @@ th { color: var(--muted); font-size: 8px; letter-spacing: .08em; text-transform:
 .admin-gallery-strip .gallery-empty-note { white-space: normal; }
 .admin-apartment-card .admin-gallery-strip { margin-top: 11px; }
 .admin-apartment-card .admin-upload-form { margin-bottom: 6px; }
+.discount-settings { min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--line); }
+.discount-settings legend { padding: 0 5px; color: var(--ink); font-size: 10px; font-weight: 700; }
+.discount-settings > p { margin: 10px 0 0; color: var(--muted); font-size: 9px; }
+.admin-room-management { margin-top: 18px; padding-top: 13px; border-top: 1px solid var(--line); }
+.admin-room-management h4 { margin: 0 0 10px; font: 500 16px var(--serif); }
+.room-status-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 7px; }
+.room-status-item { min-width: 0; padding: 8px; border: 1px solid var(--line); display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 6px; background: #fffefa; }
+.room-status-item strong { font-size: 8px; }
+.room-status-item small { grid-column: 1 / -1; color: var(--muted); font-size: 7px; }
+.room-status-item select { grid-column: 1 / -1; width: 100%; min-width: 0; padding: 6px; border: 1px solid var(--line); background: white; color: var(--ink); font: 8px var(--sans); }
+.room-status-item .small-btn { justify-self: start; padding: 5px 7px; font-size: 8px; }
+.accommodation-report-heading { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--line); }
+.accommodation-report-heading h3 { margin: 0; font: 500 18px var(--serif); }
+.accommodation-report-summary { margin: 12px 0 !important; }
+.admin-panel > h3 { margin: 18px 0 9px; font: 500 17px var(--serif); }
 
 @media (max-width: 700px) {
   .admin-nav { top: 70px; }
@@ -633,6 +658,7 @@ th { color: var(--muted); font-size: 8px; letter-spacing: .08em; text-transform:
   .admin-enquiry-head, .admin-enquiry-head > div { align-items: flex-start; flex-direction: column; gap: 3px; }
   .admin-password-form { align-items: stretch; flex-direction: column; }
   .admin-password-form .small-btn { align-self: flex-start; }
+  .category-card-actions .btn { margin-left: 0; }
 }
 
 .report-filter-form { margin: 14px 0 20px; display: flex; flex-wrap: wrap; align-items: end; gap: 9px; }

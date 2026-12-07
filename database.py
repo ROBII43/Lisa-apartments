@@ -3,6 +3,7 @@ import os
 import re
 from pathlib import Path
 from threading import Lock
+from urllib.parse import urlsplit
 
 import mysql.connector
 from dotenv import load_dotenv
@@ -83,6 +84,28 @@ def _create_index_if_missing(cursor, table, index_name, columns):
             raise
 
 
+def _create_foreign_key_if_missing(cursor, table, constraint_name, definition):
+    cursor.execute(
+        "SELECT CONSTRAINT_NAME FROM information_schema.REFERENTIAL_CONSTRAINTS "
+        "WHERE CONSTRAINT_SCHEMA=DATABASE() AND CONSTRAINT_NAME=%s",
+        (constraint_name,),
+    )
+    if _fetch_all(cursor):
+        return
+    try:
+        cursor.execute(
+            f"ALTER TABLE `{table}` ADD CONSTRAINT `{constraint_name}` {definition}"
+        )
+    except mysql.connector.Error as exc:
+        cursor.execute(
+            "SELECT CONSTRAINT_NAME FROM information_schema.REFERENTIAL_CONSTRAINTS "
+            "WHERE CONSTRAINT_SCHEMA=DATABASE() AND CONSTRAINT_NAME=%s",
+            (constraint_name,),
+        )
+        if exc.errno != 1826 or not _fetch_all(cursor):
+            raise
+
+
 def _database_name():
     name = os.getenv("DB_NAME", "lisa_apartments")
     if not re.fullmatch(r"[A-Za-z0-9_]+", name):
@@ -90,6 +113,27 @@ def _database_name():
             "DB_NAME may contain only letters, numbers, and underscores."
         )
     return name
+
+
+def _legacy_room_number(listing_name):
+    match = re.fullmatch(
+        r"(?:standard\s+|economy\s+)?room\s*#?\s*(\d+)",
+        str(listing_name or "").strip(),
+        re.IGNORECASE,
+    )
+    return int(match.group(1)) if match else None
+
+
+def _is_cloudinary_https_url(value):
+    try:
+        parsed = urlsplit(str(value or ""))
+        hostname = parsed.hostname
+    except ValueError:
+        return False
+    return (
+        parsed.scheme == "https"
+        and (hostname or "").lower() == "res.cloudinary.com"
+    )
 
 
 def _connection_config(include_database=True):
@@ -189,6 +233,23 @@ def _ensure_schema_locked():
             "capacity",
             "INT NOT NULL DEFAULT 1",
         )
+        for column, definition in (
+            ("category_key", "VARCHAR(32) NULL"),
+            ("room_start", "INT NULL"),
+            ("room_end", "INT NULL"),
+            ("discount_enabled", "BOOLEAN NOT NULL DEFAULT FALSE"),
+            ("discount_type", "VARCHAR(20) NULL"),
+            ("discount_value", "DECIMAL(10,2) NOT NULL DEFAULT 0"),
+            ("discount_start_date", "DATE NULL"),
+            ("discount_end_date", "DATE NULL"),
+        ):
+            _add_column_if_missing(cursor, "apartments", column, definition)
+        _create_unique_index_if_missing(
+            cursor,
+            "apartments",
+            "idx_apartments_category_key",
+            "category_key",
+        )
 
         _add_column_if_missing(
             cursor,
@@ -239,6 +300,193 @@ def _ensure_schema_locked():
             "booking_value",
             "DECIMAL(10,2) NULL",
         )
+        for column, definition in (
+            ("room_id", "INT NULL"),
+            ("original_booking_value", "DECIMAL(10,2) NULL"),
+            ("discount_amount", "DECIMAL(10,2) NULL"),
+            ("discounted_booking", "BOOLEAN NOT NULL DEFAULT FALSE"),
+        ):
+            _add_column_if_missing(cursor, "bookings", column, definition)
+
+        _create_foreign_key_if_missing(
+            cursor,
+            "bookings",
+            "fk_booking_room",
+            "FOREIGN KEY (`room_id`) REFERENCES `apartment_rooms` (`id`) "
+            "ON DELETE SET NULL",
+        )
+        _create_index_if_missing(
+            cursor,
+            "bookings",
+            "idx_booking_room_dates",
+            ("room_id", "status", "check_in", "check_out"),
+        )
+
+        for category in (
+            (
+                "standard",
+                "Standard Rooms",
+                1,
+                20,
+                4000,
+                "Comfortable standard rooms for your stay in Tenwek.",
+            ),
+            (
+                "economy",
+                "Economy Rooms",
+                21,
+                30,
+                2000,
+                "Simple, comfortable accommodation at an accessible rate.",
+            ),
+        ):
+            cursor.execute(
+                """INSERT IGNORE INTO apartments
+                (name, description, price_per_night, capacity, amenities,
+                 is_active, category_key, room_start, room_end)
+                VALUES (%s,%s,%s,2,'',TRUE,%s,%s,%s)""",
+                (
+                    category[1],
+                    category[5],
+                    category[4],
+                    category[0],
+                    category[2],
+                    category[3],
+                ),
+            )
+        cursor.execute(
+            """SELECT id, category_key FROM apartments
+            WHERE category_key IS NOT NULL FOR UPDATE"""
+        )
+        category_ids = {
+            category_key: category_id
+            for category_id, category_key in cursor.fetchall()
+        }
+        cursor.execute(
+            "SELECT id, room_start, room_end FROM apartments "
+            "WHERE category_key IS NOT NULL"
+        )
+        for category_id, room_start, room_end in cursor.fetchall():
+            if room_start is None or room_end is None:
+                continue
+            cursor.executemany(
+                """INSERT IGNORE INTO apartment_rooms
+                (room_number, category_id, status) VALUES (%s,%s,'Available')""",
+                [
+                    (room_number, category_id)
+                    for room_number in range(room_start, room_end + 1)
+                ],
+            )
+
+        cursor.execute(
+            """SELECT room_number, category_id FROM apartment_rooms"""
+        )
+        room_categories = {
+            room_number: category_id
+            for room_number, category_id in cursor.fetchall()
+        }
+        category_id_set = tuple(category_ids.values())
+        cursor.execute(
+            """SELECT DISTINCT image.apartment_id
+            FROM apartment_images image
+            JOIN apartments destination ON destination.id=image.apartment_id
+            WHERE destination.category_key IS NOT NULL"""
+        )
+        categories_with_photos = {
+            row[0] for row in cursor.fetchall()
+        }
+        category_sort_orders = {
+            category_id: 0
+            for category_id in category_id_set
+        }
+        cursor.execute(
+            """SELECT image.apartment_id, image.image_path, image.public_id,
+            image.sort_order, legacy.name
+            FROM apartment_images image
+            JOIN apartments legacy ON legacy.id=image.apartment_id
+            WHERE legacy.category_key IS NULL
+            ORDER BY image.apartment_id, image.sort_order, image.id"""
+        )
+        legacy_images = cursor.fetchall()
+        cursor.execute(
+            """SELECT id, name, image_url FROM apartments
+            WHERE category_key IS NULL AND image_url IS NOT NULL"""
+        )
+        legacy_image_urls = cursor.fetchall()
+        copied_image_paths = set()
+        for (
+            _source_apartment_id,
+            image_path,
+            public_id,
+            _sort_order,
+            listing_name,
+        ) in legacy_images:
+            room_number = _legacy_room_number(listing_name)
+            category_id = room_categories.get(room_number)
+            if (
+                category_id not in category_id_set
+                or category_id in categories_with_photos
+                or not _is_cloudinary_https_url(image_path)
+                or (category_id, image_path) in copied_image_paths
+            ):
+                continue
+            cursor.execute(
+                """INSERT INTO apartment_images
+                (apartment_id, image_path, public_id, sort_order)
+                VALUES (%s,%s,%s,%s)""",
+                (
+                    category_id,
+                    image_path,
+                    public_id,
+                    category_sort_orders[category_id],
+                ),
+            )
+            category_sort_orders[category_id] += 1
+            copied_image_paths.add((category_id, image_path))
+        for _source_id, listing_name, image_path in legacy_image_urls:
+            room_number = _legacy_room_number(listing_name)
+            category_id = room_categories.get(room_number)
+            if (
+                category_id not in category_id_set
+                or category_id in categories_with_photos
+                or not _is_cloudinary_https_url(image_path)
+                or (category_id, image_path) in copied_image_paths
+            ):
+                continue
+            cursor.execute(
+                """INSERT INTO apartment_images
+                (apartment_id, image_path, public_id, sort_order)
+                VALUES (%s,%s,NULL,%s)""",
+                (
+                    category_id,
+                    image_path,
+                    category_sort_orders[category_id],
+                ),
+            )
+            category_sort_orders[category_id] += 1
+            copied_image_paths.add((category_id, image_path))
+
+        cursor.execute(
+            """SELECT b.id, a.name FROM bookings b
+            JOIN apartments a ON a.id=b.apartment_id
+            WHERE b.room_id IS NULL AND a.category_key IS NULL"""
+        )
+        legacy_bookings = cursor.fetchall()
+        cursor.execute("SELECT id, room_number FROM apartment_rooms")
+        room_ids = {
+            room_number: room_id
+            for room_id, room_number in cursor.fetchall()
+        }
+        for booking_id, listing_name in legacy_bookings:
+            room_number = _legacy_room_number(listing_name)
+            if room_number is not None:
+                room_id = room_ids.get(room_number)
+                if room_id is not None:
+                    cursor.execute(
+                        "UPDATE bookings SET room_id=%s "
+                        "WHERE id=%s AND room_id IS NULL",
+                        (room_id, booking_id),
+                    )
 
         cursor.execute("SHOW COLUMNS FROM bookings LIKE 'status'")
         booking_status = cursor.fetchone()
