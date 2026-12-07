@@ -6555,7 +6555,7 @@ def update_apartment_category(category_id):
             "accommodation_category",
             affected_record=category_id,
             previous_value=json.dumps(previous, default=str, ensure_ascii=False),
-            new_value=json.dumps(new_values, ensure_ascii=False),
+            new_value=json.dumps(new_values, default=str, ensure_ascii=False),
             connection=conn,
         )
         conn.commit()

@@ -137,6 +137,71 @@ class AdminControlTests(unittest.TestCase):
         self.assertEqual(response.status_code, 403)
         connection.close.assert_called_once()
 
+    def test_category_update_serializes_discount_dates_in_audit_payload(self):
+        admin_cursor = Mock()
+        admin_cursor.fetchone.return_value = {
+            "id": 1,
+            "username": "owner",
+            "role": "super_admin",
+        }
+        admin_connection = Mock()
+        admin_connection.cursor.return_value = admin_cursor
+
+        category_cursor = Mock()
+        category_cursor.fetchone.return_value = {
+            "id": 30001,
+            "name": "Standard Rooms",
+            "room_start": 1,
+            "room_end": 20,
+        }
+        category_cursor.fetchall.return_value = []
+        category_connection = Mock()
+        category_connection.cursor.return_value = category_cursor
+
+        client = website.app.test_client()
+        with client.session_transaction() as session:
+            session["admin_id"] = 1
+            session["_csrf_token"] = "csrf-test"
+
+        with patch.object(
+            website,
+            "db",
+            side_effect=[admin_connection, category_connection],
+        ), patch.object(
+            website,
+            "sync_category_rooms",
+        ), patch.object(website, "record_audit") as record_audit:
+            response = client.post(
+                "/admin/category/30001/update",
+                data={
+                    "csrf_token": "csrf-test",
+                    "name": "Standard Rooms",
+                    "description": "Comfortable rooms",
+                    "amenities": "Wi-Fi",
+                    "price_per_night": "4000",
+                    "room_start": "1",
+                    "room_end": "20",
+                    "capacity": "2",
+                    "discount_enabled": "1",
+                    "discount_type": "percentage",
+                    "discount_value": "10",
+                    "discount_start_date": "2026-12-08",
+                    "discount_end_date": "2026-12-31",
+                    "is_active": "1",
+                },
+            )
+
+        self.assertEqual(response.status_code, 302)
+        audit_payload = json.loads(record_audit.call_args.kwargs["new_value"])
+        self.assertEqual(
+            audit_payload["discount"]["discount_start_date"],
+            "2026-12-08",
+        )
+        self.assertEqual(
+            audit_payload["discount"]["discount_end_date"],
+            "2026-12-31",
+        )
+
     def test_email_settings_encrypts_provider_credentials_before_storage(self):
         admin_cursor = Mock()
         admin_cursor.fetchone.return_value = {
