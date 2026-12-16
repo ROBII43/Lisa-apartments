@@ -9,7 +9,7 @@
       <p>Your bookings, guest requests and property operations — organized in one place.</p>
       <div class="admin-hero-meta">
         <span class="admin-role-pill">{{ ADMIN_ROLE_LABELS.get(session.admin_role, session.admin_role) }}</span>
-        <span class="admin-date"><span>TODAY</span><strong data-admin-date>Local date</strong></span>
+        <span class="admin-date"><span>TODAY</span><strong data-admin-date>Today</strong></span>
       </div>
     </div>
     <div class="admin-top-actions">
@@ -45,25 +45,25 @@
   {% if session.admin_role in ['super_admin','booking_manager'] %}
   <div class="stats admin-overview">
     <div class="admin-metric-card">
-      <span class="admin-metric-heading"><span>Total booking requests</span><span class="admin-metric-icon" aria-hidden="true">01</span></span>
-      <strong>{{ total }}</strong><small>Guest stays requested</small>
+      <span class="admin-metric-heading">Total booking requests</span>
+      <strong>{{ total }}</strong><small>All-time total</small>
     </div>
     <div class="admin-metric-card admin-metric-pending">
-      <span class="admin-metric-heading"><span>Pending requests</span><span class="admin-metric-icon" aria-hidden="true">02</span></span>
-      <strong>{{ pending }}</strong><small>Awaiting your review</small>
+      <span class="admin-metric-heading">Pending requests</span>
+      <strong>{{ pending }}</strong><small>Status: Pending</small>
     </div>
     <div class="admin-metric-card admin-metric-listings">
-      <span class="admin-metric-heading"><span>Active listings</span><span class="admin-metric-icon" aria-hidden="true">03</span></span>
+      <span class="admin-metric-heading">Active listings</span>
       <strong>{{ apartments|selectattr('is_active')|list|length }}</strong><small>Visible to your guests</small>
     </div>
     <div class="admin-metric-card admin-metric-enquiries">
-      <span class="admin-metric-heading"><span>Guest enquiries</span><span class="admin-metric-icon" aria-hidden="true">04</span></span>
-      <strong>{{ enquiries|length }}</strong><small>Messages in your inbox</small>
+      <span class="admin-metric-heading">New inquiries</span>
+      <strong>{{ new_inquiry_count }}</strong><small>Status: New</small>
     </div>
   </div>
 
   <section class="admin-panel" id="bookings">
-    <div class="admin-panel-heading"><div><span class="eyebrow">GUEST JOURNEY</span><h2>Booking requests</h2></div><span class="admin-count">{{ bookings|length }} recent</span></div>
+    <div class="admin-panel-heading"><div><span class="eyebrow">GUEST JOURNEY</span><h2>Booking requests</h2></div><span class="admin-count">{{ bookings|length }} recent · {{ total }} total</span></div>
     <div class="table-scroll"><table><thead><tr><th>Guest</th><th>Stay</th><th>Apartment</th><th>Guests</th><th>Contact</th><th>Status</th><th>Update</th></tr></thead><tbody>
       {% for b in bookings %}
         <tr>
@@ -160,7 +160,7 @@
 
   {% if session.admin_role in ['super_admin','booking_manager'] %}
   <section class="admin-panel" id="enquiries">
-    <div class="admin-panel-heading"><div><span class="eyebrow">GUEST MESSAGES</span><h2>Inquiries</h2></div><span class="admin-count">{{ enquiries|length }} recent</span></div>
+    <div class="admin-panel-heading"><div><span class="eyebrow">GUEST MESSAGES</span><h2>Inquiries</h2></div><span class="admin-count">{{ enquiries|length }} recent · {{ new_inquiry_count }} new</span></div>
     <div class="admin-enquiry-list">
       {% for e in enquiries %}
         <article class="admin-enquiry">
