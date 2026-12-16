@@ -28,6 +28,37 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
+  document.querySelectorAll("input[type='password'][data-password-toggle]").forEach((input) => {
+    const toggle = document.createElement("button");
+    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    const eye = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    const pupil = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    const slash = document.createElementNS("http://www.w3.org/2000/svg", "path");
+
+    toggle.type = "button";
+    toggle.className = "password-toggle";
+    toggle.setAttribute("aria-label", "Show password");
+    toggle.setAttribute("aria-pressed", "false");
+    icon.setAttribute("viewBox", "0 0 24 24");
+    icon.setAttribute("aria-hidden", "true");
+    eye.setAttribute("d", "M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z");
+    pupil.setAttribute("cx", "12");
+    pupil.setAttribute("cy", "12");
+    pupil.setAttribute("r", "3");
+    slash.setAttribute("d", "m4 4 16 16");
+    slash.classList.add("password-toggle-slash");
+    icon.append(eye, pupil, slash);
+    toggle.append(icon);
+    input.parentElement.append(toggle);
+
+    toggle.addEventListener("click", () => {
+      const showPassword = input.type === "password";
+      input.type = showPassword ? "text" : "password";
+      toggle.setAttribute("aria-label", showPassword ? "Hide password" : "Show password");
+      toggle.setAttribute("aria-pressed", String(showPassword));
+    });
+  });
+
   document.querySelectorAll(".inline-form").forEach((form) => {
     const status = form.querySelector('select[name="status"]');
     const reason = form.querySelector('input[name="reason"]');

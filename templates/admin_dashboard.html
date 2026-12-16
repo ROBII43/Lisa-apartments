@@ -235,16 +235,16 @@
         <label>Sender email<input name="sender_email" type="email" value="{{ email_settings.sender_email }}" required></label>
         <label>Sender display name<input name="sender_name" value="{{ email_settings.sender_name }}" maxlength="150"></label>
         <label>Reply-to email<input name="reply_to_email" type="email" value="{{ email_settings.reply_to_email }}"></label>
-        <label class="admin-field-full">Brevo API key<input name="brevo_api_key" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved key"></label>
+        <div class="admin-field-full password-field"><label for="brevo-api-key">Brevo API key</label><div class="password-input"><input id="brevo-api-key" name="brevo_api_key" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved key" data-password-toggle></div></div>
         <label>SMTP host<input name="smtp_host" value="{{ email_settings.smtp_host }}" placeholder="smtp.gmail.com"></label>
         <label>SMTP port<input name="smtp_port" type="number" min="1" max="65535" value="{{ email_settings.smtp_port or '587' }}"></label>
         <label>SMTP encryption<select name="smtp_encryption"><option value="starttls" {% if email_settings.smtp_encryption == 'starttls' %}selected{% endif %}>STARTTLS</option><option value="ssl" {% if email_settings.smtp_encryption == 'ssl' %}selected{% endif %}>SSL</option></select></label>
         <label>SMTP username<input name="smtp_username" value="{{ email_settings.smtp_username }}" autocomplete="username"></label>
-        <label class="admin-field-full">SMTP password or app password<input name="smtp_password" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved password"></label>
-        <label class="admin-field-full">Resend API key<input name="resend_api_key" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved key"></label>
-        <label>Gmail OAuth client ID<input name="gmail_client_id" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved value"></label>
-        <label>Gmail OAuth client secret<input name="gmail_client_secret" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved value"></label>
-        <label class="admin-field-full">Gmail OAuth refresh token<input name="gmail_refresh_token" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved value"></label>
+        <div class="admin-field-full password-field"><label for="smtp-password">SMTP password or app password</label><div class="password-input"><input id="smtp-password" name="smtp_password" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved password" data-password-toggle></div></div>
+        <div class="password-field"><label for="resend-api-key">Resend API key</label><div class="password-input"><input id="resend-api-key" name="resend_api_key" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved key" data-password-toggle></div></div>
+        <div class="password-field"><label for="gmail-client-id">Gmail OAuth client ID</label><div class="password-input"><input id="gmail-client-id" name="gmail_client_id" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved value" data-password-toggle></div></div>
+        <div class="password-field"><label for="gmail-client-secret">Gmail OAuth client secret</label><div class="password-input"><input id="gmail-client-secret" name="gmail_client_secret" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved value" data-password-toggle></div></div>
+        <div class="admin-field-full password-field"><label for="gmail-refresh-token">Gmail OAuth refresh token</label><div class="password-input"><input id="gmail-refresh-token" name="gmail_refresh_token" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved value" data-password-toggle></div></div>
       </div>
       <div class="email-notification-toggles">
         <label class="checkbox-label"><input type="checkbox" name="email_enabled" {% if email_settings.email_enabled == '1' %}checked{% endif %}> Enable email notifications</label>
@@ -435,7 +435,7 @@
             <button class="small-btn">Update role</button>
           </form>
           {% endif %}
-          <form method="post" action="{{ url_for('update_admin_password', admin_id=admin.id) }}" class="admin-password-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><label>Set new password<input type="password" name="password" minlength="12" required autocomplete="new-password" placeholder="At least 12 characters"></label><button class="small-btn">Update password</button></form>
+          <form method="post" action="{{ url_for('update_admin_password', admin_id=admin.id) }}" class="admin-password-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><div class="password-field"><label for="admin-password-{{ admin.id }}">Set new password</label><div class="password-input"><input id="admin-password-{{ admin.id }}" type="password" name="password" minlength="12" required autocomplete="new-password" placeholder="At least 12 characters" data-password-toggle></div></div><button class="small-btn">Update password</button></form>
           {% if admin.id != session.admin_id %}<form method="post" action="{{ url_for('delete_admin_user', admin_id=admin.id) }}" data-confirm="Delete this admin account?"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="admin-danger">Remove account</button></form>{% endif %}
         </article>
       {% endfor %}
@@ -444,7 +444,7 @@
       <form method="post" action="{{ url_for('add_admin_user') }}" class="admin-edit-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <label>Username<input name="username" minlength="3" maxlength="80" required autocomplete="username"></label>
-        <label>Password<input type="password" name="password" minlength="12" required autocomplete="new-password"></label>
+        <div class="password-field"><label for="new-admin-password">Password</label><div class="password-input"><input id="new-admin-password" type="password" name="password" minlength="12" required autocomplete="new-password" data-password-toggle></div></div>
         <label>Role<select name="role">{% for role_key, role_label in ADMIN_ROLE_LABELS.items() %}<option value="{{ role_key }}" {% if role_key == 'booking_manager' %}selected{% endif %}>{{ role_label }}</option>{% endfor %}</select></label>
         <button class="btn btn-dark">Create admin account</button>
       </form>

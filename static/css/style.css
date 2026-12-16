@@ -357,6 +357,16 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .login-card h1 em { color: var(--gold-dark); }
 .login-card .eyebrow { margin: 0; }
 .login-card .text-link { margin-top: 5px; }
+.password-field { min-width: 0; }
+.password-field > label { display: block; }
+.password-input { position: relative; margin-top: 7px; }
+.password-input input { margin-top: 0; padding-right: 42px; }
+.password-toggle { position: absolute; top: 50%; right: 8px; width: 30px; height: 30px; padding: 6px; border: 0; display: grid; place-items: center; transform: translateY(-50%); background: transparent; color: var(--muted); cursor: pointer; }
+.password-toggle:hover { color: var(--ink); }
+.password-toggle:focus-visible { outline: 2px solid var(--gold-dark); outline-offset: 1px; }
+.password-toggle svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.7; }
+.password-toggle[aria-pressed="true"] .password-toggle-slash { opacity: 1; }
+.password-toggle-slash { opacity: 0; }
 .admin-wrap { min-height: 80vh; padding: 55px max(32px, calc((100% - var(--page-width)) / 2)); background: #f7f4ed; }
 .admin-top { display: flex; justify-content: space-between; align-items: center; gap: 20px; }
 .admin-top h1 { margin: 0; font: 500 36px var(--serif); }
@@ -560,6 +570,7 @@ th { color: var(--muted); font-size: 8px; letter-spacing: .08em; text-transform:
 .admin-edit-form input:not([type="checkbox"]), .admin-edit-form textarea, .admin-edit-form select { display: block; width: 100%; min-width: 0; min-height: 40px; margin-top: 5px; padding: 9px 10px; border: 1px solid #ded5c7; border-radius: 0; background: var(--white); color: var(--ink); font: 10px var(--sans); }
 .admin-edit-form textarea { min-height: 74px; }
 .admin-edit-form input:focus, .admin-edit-form textarea:focus, .admin-edit-form select:focus { outline: 0; border-color: var(--gold); box-shadow: 0 0 0 3px rgba(184, 138, 50, .12); }
+.admin-edit-form .password-input { margin-top: 5px; }
 .admin-field-full { grid-column: 1 / -1; }
 .admin-edit-form .small-btn, .admin-edit-form .btn { justify-self: start; }
 .admin-card-actions { margin-top: 13px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
@@ -606,7 +617,10 @@ th { color: var(--muted); font-size: 8px; letter-spacing: .08em; text-transform:
 .admin-user-head > div { display: grid; gap: 3px; }
 .admin-password-form { margin: 11px 0 0; display: flex; align-items: end; gap: 10px; }
 .admin-password-form label { flex: 1; color: var(--ink-soft); font-size: 8px; font-weight: 600; }
+.admin-password-form .password-field { flex: 1; }
+.admin-password-form .password-input { margin-top: 5px; }
 .admin-password-form input { width: 100%; min-height: 36px; margin-top: 5px; padding: 8px 10px; border: 1px solid var(--line); background: var(--white); font-size: 10px; }
+.admin-edit-form .password-input input, .admin-password-form .password-input input { margin-top: 0; }
 .admin-password-form .small-btn { flex: none; }
 .admin-user-card > form:last-child { margin-top: 6px; }
 .site-gallery-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
