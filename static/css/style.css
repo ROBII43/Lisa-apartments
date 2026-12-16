@@ -357,6 +357,12 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .login-card h1 em { color: var(--gold-dark); }
 .login-card .eyebrow { margin: 0; }
 .login-card .text-link { margin-top: 5px; }
+.verification-card { width: min(520px, 100%); }
+.verification-card > p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.65; }
+.verification-form { display: grid; gap: 15px; }
+.verification-form > .btn { min-height: 46px; }
+.verification-logout { margin: 0; }
+.verification-logout .text-link { border: 0; background: transparent; cursor: pointer; }
 .password-field { min-width: 0; }
 .password-field > label { display: block; }
 .password-input { position: relative; margin-top: 7px; }

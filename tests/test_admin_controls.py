@@ -74,6 +74,241 @@ class AdminControlTests(unittest.TestCase):
         self.assertFalse(website.role_can_access("auditor", "update_log_retention"))
         self.assertFalse(website.role_can_access("unknown", "admin_system_health"))
 
+    def test_admin_dashboard_requires_verification_once_per_session(self):
+        cursor = Mock()
+        cursor.fetchone.return_value = {
+            "id": 1,
+            "username": "owner",
+            "role": "super_admin",
+        }
+        connection = Mock()
+        connection.cursor.return_value = cursor
+        client = website.app.test_client()
+        with client.session_transaction() as session:
+            session["admin_id"] = 1
+
+        with patch.object(website, "db", return_value=connection):
+            response = client.get("/admin")
+
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.location.endswith("/admin/verification"))
+
+    def test_superadmin_initializes_a_hashed_verification_password(self):
+        admin_cursor = Mock()
+        admin_cursor.fetchone.return_value = {
+            "id": 1,
+            "username": "owner",
+            "role": "super_admin",
+        }
+        admin_connection = Mock()
+        admin_connection.cursor.return_value = admin_cursor
+
+        settings_cursor = Mock()
+        settings_cursor.fetchone.return_value = None
+        settings_connection = Mock()
+        settings_connection.cursor.return_value = settings_cursor
+
+        save_cursor = Mock()
+        save_cursor.rowcount = 1
+        save_connection = Mock()
+        save_connection.cursor.return_value = save_cursor
+
+        client = website.app.test_client()
+        with client.session_transaction() as session:
+            session["admin_id"] = 1
+            session["_csrf_token"] = "csrf-test"
+
+        with patch.object(
+            website,
+            "db",
+            side_effect=[admin_connection, settings_connection, save_connection],
+        ), patch.object(website, "record_audit"):
+            response = client.post(
+                "/admin/verification",
+                data={
+                    "csrf_token": "csrf-test",
+                    "verification_password": "a-strong-verification-password",
+                    "verification_password_confirmation": (
+                        "a-strong-verification-password"
+                    ),
+                },
+            )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.location.endswith("/admin"))
+        stored_key, stored_hash = save_cursor.execute.call_args.args[1]
+        self.assertEqual(
+            stored_key,
+            website.ADMIN_VERIFICATION_PASSWORD_SETTING,
+        )
+        self.assertNotEqual(stored_hash, "a-strong-verification-password")
+        self.assertTrue(
+            website.check_password_hash(
+                stored_hash,
+                "a-strong-verification-password",
+            )
+        )
+        with client.session_transaction() as session:
+            self.assertTrue(session["admin_verified"])
+
+    def test_verification_password_cannot_be_initialized_by_non_superadmin(self):
+        admin_cursor = Mock()
+        admin_cursor.fetchone.return_value = {
+            "id": 2,
+            "username": "manager",
+            "role": "booking_manager",
+        }
+        admin_connection = Mock()
+        admin_connection.cursor.return_value = admin_cursor
+        settings_cursor = Mock()
+        settings_cursor.fetchone.return_value = None
+        settings_connection = Mock()
+        settings_connection.cursor.return_value = settings_cursor
+
+        client = website.app.test_client()
+        with client.session_transaction() as session:
+            session["admin_id"] = 2
+            session["_csrf_token"] = "csrf-test"
+
+        with patch.object(
+            website,
+            "db",
+            side_effect=[admin_connection, settings_connection],
+        ):
+            response = client.post(
+                "/admin/verification",
+                data={
+                    "csrf_token": "csrf-test",
+                    "verification_password": "a-strong-verification-password",
+                    "verification_password_confirmation": (
+                        "a-strong-verification-password"
+                    ),
+                },
+            )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_correct_verification_password_marks_signin_session_verified(self):
+        admin_cursor = Mock()
+        admin_cursor.fetchone.return_value = {
+            "id": 1,
+            "username": "owner",
+            "role": "super_admin",
+        }
+        admin_connection = Mock()
+        admin_connection.cursor.return_value = admin_cursor
+        settings_cursor = Mock()
+        settings_cursor.fetchone.return_value = (
+            website.generate_password_hash("a-strong-verification-password"),
+        )
+        settings_connection = Mock()
+        settings_connection.cursor.return_value = settings_cursor
+
+        client = website.app.test_client()
+        with client.session_transaction() as session:
+            session["admin_id"] = 1
+            session["_csrf_token"] = "csrf-test"
+            session["_admin_pending_booking_action_token"] = "C" * 40
+
+        with patch.object(
+            website,
+            "db",
+            side_effect=[admin_connection, settings_connection],
+        ), patch.object(website, "record_audit"):
+            response = client.post(
+                "/admin/verification",
+                data={
+                    "csrf_token": "csrf-test",
+                    "verification_password": "a-strong-verification-password",
+                },
+            )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(
+            response.location.endswith("/booking-action/" + "C" * 40)
+        )
+        with client.session_transaction() as session:
+            self.assertTrue(session["admin_verified"])
+            self.assertNotIn("_admin_pending_booking_action_token", session)
+
+    def test_booking_email_action_requires_a_verified_admin_session(self):
+        token = "A" * 40
+        client = website.app.test_client()
+        with client.session_transaction() as session:
+            session["_csrf_token"] = "csrf-test"
+
+        response = client.post(
+            f"/booking-action/{token}",
+            data={"csrf_token": "csrf-test"},
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.location.endswith("/admin/login"))
+        with client.session_transaction() as session:
+            self.assertEqual(
+                session["_admin_pending_booking_action_token"],
+                token,
+            )
+
+    def test_booking_email_action_redirects_unverified_admin_to_verification(self):
+        token = "D" * 40
+        client = website.app.test_client()
+        with client.session_transaction() as session:
+            session["admin_id"] = 1
+            session["_csrf_token"] = "csrf-test"
+
+        response = client.post(
+            f"/booking-action/{token}",
+            data={"csrf_token": "csrf-test"},
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.location.endswith("/admin/verification"))
+        with client.session_transaction() as session:
+            self.assertEqual(
+                session["_admin_pending_booking_action_token"],
+                token,
+            )
+
+    def test_login_preserves_booking_action_until_session_verification(self):
+        token = "B" * 40
+        cursor = Mock()
+        cursor.fetchone.return_value = {
+            "id": 1,
+            "username": "owner",
+            "password_hash": website.generate_password_hash("admin-login-password"),
+            "role": "super_admin",
+        }
+        connection = Mock()
+        connection.cursor.return_value = cursor
+        client = website.app.test_client()
+        with client.session_transaction() as session:
+            session["_csrf_token"] = "csrf-test"
+            session["_admin_pending_booking_action_token"] = token
+
+        with patch.object(website, "db", return_value=connection), patch.object(
+            website,
+            "record_audit",
+        ), patch.object(website, "record_system_log"):
+            response = client.post(
+                "/admin/login",
+                data={
+                    "csrf_token": "csrf-test",
+                    "username": "owner",
+                    "password": "admin-login-password",
+                },
+            )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.location.endswith("/admin/verification"))
+        with client.session_transaction() as session:
+            self.assertEqual(session["admin_id"], 1)
+            self.assertEqual(
+                session["_admin_pending_booking_action_token"],
+                token,
+            )
+            self.assertNotIn("admin_verified", session)
+
     def test_background_log_context_does_not_require_http_request(self):
         self.assertIsNone(website.safe_client_ip())
 
@@ -161,6 +396,7 @@ class AdminControlTests(unittest.TestCase):
         client = website.app.test_client()
         with client.session_transaction() as session:
             session["admin_id"] = 1
+            session["admin_verified"] = True
             session["_csrf_token"] = "csrf-test"
 
         with patch.object(
@@ -218,6 +454,7 @@ class AdminControlTests(unittest.TestCase):
         client = website.app.test_client()
         with client.session_transaction() as session:
             session["admin_id"] = 1
+            session["admin_verified"] = True
             session["_csrf_token"] = "csrf-test"
 
         with patch.object(
@@ -287,6 +524,7 @@ class AdminControlTests(unittest.TestCase):
         client = website.app.test_client()
         with client.session_transaction() as session:
             session["admin_id"] = 1
+            session["admin_verified"] = True
             session["_csrf_token"] = "csrf-test"
 
         with patch.object(
@@ -347,6 +585,7 @@ class AdminControlTests(unittest.TestCase):
         client = website.app.test_client()
         with client.session_transaction() as session:
             session["admin_id"] = 1
+            session["admin_verified"] = True
             session["_csrf_token"] = "csrf-test"
 
         with patch.object(
@@ -433,6 +672,7 @@ class AdminControlTests(unittest.TestCase):
         client = website.app.test_client()
         with client.session_transaction() as session:
             session["admin_id"] = 1
+            session["admin_verified"] = True
             session["_csrf_token"] = "csrf-test"
 
         with patch.object(
@@ -488,6 +728,7 @@ class AdminControlTests(unittest.TestCase):
         client = website.app.test_client()
         with client.session_transaction() as session:
             session["admin_id"] = 1
+            session["admin_verified"] = True
             session["_csrf_token"] = "csrf-test"
 
         with patch.object(
@@ -539,6 +780,7 @@ class AdminControlTests(unittest.TestCase):
         client = website.app.test_client()
         with client.session_transaction() as session:
             session["admin_id"] = 1
+            session["admin_verified"] = True
             session["_csrf_token"] = "csrf-test"
 
         with patch.object(

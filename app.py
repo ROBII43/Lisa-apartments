@@ -160,6 +160,7 @@ SMTP_PASSWORD_SETTING = "email_smtp_password_encrypted"
 GMAIL_CLIENT_ID_SETTING = "email_gmail_client_id_encrypted"
 GMAIL_CLIENT_SECRET_SETTING = "email_gmail_client_secret_encrypted"
 GMAIL_REFRESH_TOKEN_SETTING = "email_gmail_refresh_token_encrypted"
+ADMIN_VERIFICATION_PASSWORD_SETTING = "admin_verification_password_hash"
 EMAIL_CREDENTIAL_SETTING_KEYS = {
     BREVO_API_KEY_SETTING,
     RESEND_API_KEY_SETTING,
@@ -2179,13 +2180,35 @@ def admin_required(fn):
         if role not in ADMIN_ROLES:
             abort(403)
         endpoint = request.endpoint or ""
-        if not role_can_access(role, endpoint):
+        if endpoint != "admin_verification" and not role_can_access(role, endpoint):
             abort(403)
         session["admin_username"] = admin["username"]
         session["admin_role"] = role
+        if (
+            endpoint not in {"admin_verification", "admin_logout"}
+            and not session.get("admin_verified")
+        ):
+            return redirect(url_for("admin_verification"))
         return fn(*args, **kwargs)
 
     return wrapper
+
+
+def load_admin_verification_password_hash(connection=None):
+    owns_connection = connection is None
+    connection = connection or db()
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            "SELECT setting_value FROM site_settings WHERE setting_key=%s",
+            (ADMIN_VERIFICATION_PASSWORD_SETTING,),
+        )
+        row = cursor.fetchone()
+        return row[0] if row else ""
+    finally:
+        cursor.close()
+        if owns_connection:
+            connection.close()
 
 
 def role_can_access(role, endpoint):
@@ -3322,6 +3345,16 @@ def booking_email_action(token):
             200 if is_valid else 410,
         )
 
+    if not session.get("admin_id") or not session.get("admin_verified"):
+        session["_admin_pending_booking_action_token"] = token
+        return redirect(
+            url_for(
+                "admin_verification"
+                if session.get("admin_id")
+                else "admin_login"
+            )
+        )
+
     reason = request.form.get("reason", "").strip()
     if len(reason) > 2000:
         flash("Keep the rejection reason under 2,000 characters.", "error")
@@ -3439,13 +3472,25 @@ def admin_login():
             cur.close()
             conn.close()
         if admin and check_password_hash(admin["password_hash"], password):
+            pending_booking_action = session.get(
+                "_admin_pending_booking_action_token",
+                "",
+            )
+            if not re.fullmatch(r"[A-Za-z0-9_-]{40,60}", pending_booking_action):
+                pending_booking_action = ""
             session.clear()
             session["admin_id"] = admin["id"]
             session["admin_username"] = admin["username"]
             session["admin_role"] = admin.get("role") or "super_admin"
+            if pending_booking_action:
+                session["_admin_pending_booking_action_token"] = (
+                    pending_booking_action
+                )
             record_audit("Admin login", "authentication", affected_record=username)
             record_system_log("Authentication", "admin_login",
                               f"Administrator {username} signed in.")
+            if pending_booking_action:
+                return redirect(url_for("admin_verification"))
             return redirect(url_for("admin_dashboard"))
         record_audit("Failed admin login", "authentication",
                      affected_record=username, success=False)
@@ -3454,6 +3499,101 @@ def admin_login():
                           level="WARNING", success=False)
         flash("Invalid username or password.", "error")
     return render_template("admin_login.html")
+
+
+def admin_verification_success_redirect():
+    pending_booking_action = session.pop(
+        "_admin_pending_booking_action_token",
+        "",
+    )
+    if re.fullmatch(r"[A-Za-z0-9_-]{40,60}", pending_booking_action):
+        return redirect(
+            url_for("booking_email_action", token=pending_booking_action)
+        )
+    return redirect(url_for("admin_dashboard"))
+
+
+@app.route("/admin/verification", methods=["GET", "POST"])
+@admin_required
+def admin_verification():
+    verification_hash = load_admin_verification_password_hash()
+    verification_configured = bool(verification_hash)
+
+    if session.get("admin_verified") and verification_configured:
+        return redirect(url_for("admin_dashboard"))
+
+    if request.method == "POST":
+        if not verification_configured:
+            if session.get("admin_role") != "super_admin":
+                abort(403)
+            password = request.form.get("verification_password", "")
+            confirmation = request.form.get("verification_password_confirmation", "")
+            if not 12 <= len(password) <= 128:
+                flash(
+                    "Choose a verification password between 12 and 128 characters.",
+                    "error",
+                )
+            elif password != confirmation:
+                flash("The verification passwords do not match.", "error")
+            else:
+                connection = db()
+                cursor = connection.cursor()
+                try:
+                    cursor.execute(
+                        """INSERT IGNORE INTO site_settings
+                        (setting_key, setting_value) VALUES (%s,%s)""",
+                        (
+                            ADMIN_VERIFICATION_PASSWORD_SETTING,
+                            generate_password_hash(password),
+                        ),
+                    )
+                    password_was_set = cursor.rowcount == 1
+                    connection.commit()
+                except Exception:
+                    connection.rollback()
+                    raise
+                finally:
+                    cursor.close()
+                    connection.close()
+
+                if password_was_set:
+                    session["admin_verified"] = True
+                    record_audit(
+                        "Configured admin verification password",
+                        "authentication",
+                    )
+                    flash(
+                        "Verification password set. You can now use the admin panel.",
+                        "success",
+                    )
+                    return admin_verification_success_redirect()
+                flash(
+                    "A superadmin has already configured the verification password. "
+                    "Enter it to continue.",
+                    "error",
+                )
+                return redirect(url_for("admin_verification"))
+        else:
+            password = request.form.get("verification_password", "")
+            if (
+                not password
+                or len(password) > 128
+                or not check_password_hash(verification_hash, password)
+            ):
+                app.logger.warning(
+                    "Administrator verification failed for %s.",
+                    session.get("admin_username", "unknown admin"),
+                )
+                flash("Incorrect verification password.", "error")
+            else:
+                session["admin_verified"] = True
+                record_audit("Verified admin session", "authentication")
+                return admin_verification_success_redirect()
+
+    return render_template(
+        "admin_verification.html",
+        verification_configured=verification_configured,
+    )
 
 
 @app.route("/admin/logout", methods=["POST"])

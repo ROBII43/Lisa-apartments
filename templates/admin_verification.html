@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Admin Verification | Lisa Apartments{% endblock %}
+{% block content %}
+<section class="login-wrap">
+  <div class="booking-form login-card verification-card">
+    <span class="eyebrow">SECURE ADMINISTRATION</span>
+    {% if verification_configured %}
+      <h1>Verify your <em>session.</em></h1>
+      <p>Enter the verification password set by your superadmin. It is required once each time you sign in.</p>
+      <form class="verification-form" method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="password-field">
+          <label for="verification-password">Verification password</label>
+          <div class="password-input">
+            <input id="verification-password" type="password" name="verification_password" required maxlength="128" autocomplete="current-password" data-password-toggle>
+          </div>
+        </div>
+        <button class="btn btn-dark">Verify and continue</button>
+      </form>
+    {% elif session.admin_role == 'super_admin' %}
+      <h1>Set your <em>verification password.</em></h1>
+      <p>Set this separate password once to protect all admin access and changes. You and other admins will enter it once per sign-in session. Use a different password from your admin login.</p>
+      <form class="verification-form" method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="password-field">
+          <label for="verification-password">New verification password</label>
+          <div class="password-input">
+            <input id="verification-password" type="password" name="verification_password" required minlength="12" maxlength="128" autocomplete="new-password" data-password-toggle>
+          </div>
+        </div>
+        <div class="password-field">
+          <label for="verification-password-confirmation">Confirm verification password</label>
+          <div class="password-input">
+            <input id="verification-password-confirmation" type="password" name="verification_password_confirmation" required minlength="12" maxlength="128" autocomplete="new-password" data-password-toggle>
+          </div>
+        </div>
+        <button class="btn btn-dark">Set password and continue</button>
+      </form>
+    {% else %}
+      <h1>Verification is <em>not set.</em></h1>
+      <p>A superadmin must sign in and set the shared verification password before admins can access the dashboard.</p>
+    {% endif %}
+    <form class="verification-logout" method="post" action="{{ url_for('admin_logout') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="text-link">Sign out</button>
+    </form>
+  </div>
+</section>
+{% endblock %}

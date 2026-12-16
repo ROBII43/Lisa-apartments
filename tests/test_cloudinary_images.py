@@ -102,6 +102,7 @@ class CloudinaryImageWorkflowTests(unittest.TestCase):
     def set_admin_session(self, client):
         with client.session_transaction() as session:
             session["admin_id"] = 7
+            session["admin_verified"] = True
             session["_csrf_token"] = "test-token"
 
     def test_admin_upload_saves_cloudinary_url_and_public_id(self):
