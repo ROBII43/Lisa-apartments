@@ -2,9 +2,20 @@
 {% block title %}Admin Dashboard | Lisa Apartments{% endblock %}
 {% block content %}
 <section class="admin-wrap">
-  <div class="admin-top">
-    <div><span class="eyebrow">MANAGEMENT PORTAL</span><h1>Welcome, {{ session.admin_username }}.</h1><p>Manage your stays, website content and guest enquiries from one place.</p></div>
-    <div class="admin-top-actions"><a class="btn btn-outline-dark" href="{{ url_for('home') }}" target="_blank" rel="noopener">View website <span aria-hidden="true">↗</span></a><form method="post" action="{{ url_for('admin_logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-dark">Log out</button></form></div>
+  <div class="admin-top admin-hero">
+    <div class="admin-hero-copy">
+      <span class="admin-kicker"><span class="admin-live-dot" aria-hidden="true"></span> Lisa Apartments · MANAGEMENT</span>
+      <h1>Welcome back, <span>{{ session.admin_username }}</span>.</h1>
+      <p>Your bookings, guest requests and property operations — organized in one place.</p>
+      <div class="admin-hero-meta">
+        <span class="admin-role-pill">{{ ADMIN_ROLE_LABELS.get(session.admin_role, session.admin_role) }}</span>
+        <span class="admin-date"><span>TODAY</span><strong data-admin-date>Local date</strong></span>
+      </div>
+    </div>
+    <div class="admin-top-actions">
+      <a class="btn btn-outline-dark" href="{{ url_for('home') }}" target="_blank" rel="noopener">View website <span aria-hidden="true">↗</span></a>
+      <form method="post" action="{{ url_for('admin_logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-dark">Log out</button></form>
+    </div>
   </div>
   <nav class="admin-nav" aria-label="Dashboard sections">
     {% if session.admin_role in ['super_admin','booking_manager'] %}
@@ -32,11 +43,23 @@
     {% endif %}
   </nav>
   {% if session.admin_role in ['super_admin','booking_manager'] %}
-  <div class="stats">
-    <div><span>Total booking requests</span><strong>{{ total }}</strong></div>
-    <div><span>Pending requests</span><strong>{{ pending }}</strong></div>
-    <div><span>Active apartment listings</span><strong>{{ apartments|selectattr('is_active')|list|length }}</strong></div>
-    <div><span>Guest enquiries</span><strong>{{ enquiries|length }}</strong></div>
+  <div class="stats admin-overview">
+    <div class="admin-metric-card">
+      <span class="admin-metric-heading"><span>Total booking requests</span><span class="admin-metric-icon" aria-hidden="true">01</span></span>
+      <strong>{{ total }}</strong><small>Guest stays requested</small>
+    </div>
+    <div class="admin-metric-card admin-metric-pending">
+      <span class="admin-metric-heading"><span>Pending requests</span><span class="admin-metric-icon" aria-hidden="true">02</span></span>
+      <strong>{{ pending }}</strong><small>Awaiting your review</small>
+    </div>
+    <div class="admin-metric-card admin-metric-listings">
+      <span class="admin-metric-heading"><span>Active listings</span><span class="admin-metric-icon" aria-hidden="true">03</span></span>
+      <strong>{{ apartments|selectattr('is_active')|list|length }}</strong><small>Visible to your guests</small>
+    </div>
+    <div class="admin-metric-card admin-metric-enquiries">
+      <span class="admin-metric-heading"><span>Guest enquiries</span><span class="admin-metric-icon" aria-hidden="true">04</span></span>
+      <strong>{{ enquiries|length }}</strong><small>Messages in your inbox</small>
+    </div>
   </div>
 
   <section class="admin-panel" id="bookings">

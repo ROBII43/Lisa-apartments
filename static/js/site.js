@@ -59,6 +59,44 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
+  const adminDate = document.querySelector("[data-admin-date]");
+  if (adminDate) {
+    adminDate.textContent = new Intl.DateTimeFormat("en-KE", {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+    }).format(new Date());
+  }
+
+  const adminNav = document.querySelector(".admin-nav");
+  if (adminNav && "IntersectionObserver" in window) {
+    const links = Array.from(adminNav.querySelectorAll('a[href^="#"]'));
+    const targets = links
+      .map((link) => document.getElementById(link.hash.slice(1)))
+      .filter(Boolean);
+
+    if (targets.length) {
+      const markCurrentSection = (sectionId) => {
+        links.forEach((link) => {
+          if (link.hash === `#${sectionId}`) {
+            link.setAttribute("aria-current", "location");
+          } else {
+            link.removeAttribute("aria-current");
+          }
+        });
+      };
+      markCurrentSection(targets[0].id);
+
+      const sectionObserver = new IntersectionObserver((entries) => {
+        const current = entries
+          .filter((entry) => entry.isIntersecting)
+          .sort((first, second) => first.boundingClientRect.top - second.boundingClientRect.top)[0];
+        if (current) markCurrentSection(current.target.id);
+      }, {rootMargin: "-22% 0px -68% 0px"});
+      targets.forEach((target) => sectionObserver.observe(target));
+    }
+  }
+
   document.querySelectorAll(".inline-form").forEach((form) => {
     const status = form.querySelector('select[name="status"]');
     const reason = form.querySelector('input[name="reason"]');
