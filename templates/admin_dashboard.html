@@ -228,8 +228,9 @@
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <div class="admin-edit-form">
         <label>Email provider<select name="provider"><option value="brevo" {% if email_settings.provider == 'brevo' %}selected{% endif %}>Brevo API</option><option value="gmail" {% if email_settings.provider == 'gmail' %}selected{% endif %}>Gmail API (no domain required)</option><option value="resend" {% if email_settings.provider == 'resend' %}selected{% endif %}>Resend API</option><option value="smtp" {% if email_settings.provider == 'smtp' %}selected{% endif %}>SMTP</option></select></label>
-        <label>Primary notification email<input name="primary_recipient" type="email" value="{{ email_settings.primary_recipient }}" autocomplete="email"></label>
-        <label class="admin-field-full">Additional notification emails<textarea name="additional_recipients" rows="3" placeholder="One address per line, or separate with commas">{{ email_settings.additional_recipients }}</textarea></label>
+        <label>Primary administrator email<input name="primary_recipient" type="email" value="{{ email_settings.primary_recipient }}" autocomplete="email"></label>
+        <label class="admin-field-full">Additional administrator emails<textarea name="additional_recipients" rows="3" placeholder="One address per line, or separate with commas">{{ email_settings.additional_recipients }}</textarea></label>
+        <p class="admin-field-full">These addresses receive copies of outgoing emails as well as administrator notifications.</p>
         <label>Sender email<input name="sender_email" type="email" value="{{ email_settings.sender_email }}" required></label>
         <label>Sender display name<input name="sender_name" value="{{ email_settings.sender_name }}" maxlength="150"></label>
         <label>Reply-to email<input name="reply_to_email" type="email" value="{{ email_settings.reply_to_email }}"></label>

@@ -898,6 +898,65 @@ def deliver_logged_email(
     return True
 
 
+def deliver_email_with_admin_copies(
+    settings,
+    recipient,
+    subject,
+    html_body,
+    text_body,
+    category,
+    related_ref,
+    dedupe_prefix,
+    attachments=(),
+):
+    try:
+        admin_recipients = admin_notification_recipients(settings)
+    except ValueError as exc:
+        admin_recipients = []
+        record_unconfigured_notification(
+            category,
+            related_ref,
+            f"{dedupe_prefix}:invalid-admin-recipient",
+            subject,
+            html_body,
+            text_body,
+            str(exc),
+        )
+        admin_recipients_valid = False
+    else:
+        admin_recipients_valid = bool(admin_recipients)
+        if not admin_recipients:
+            record_unconfigured_notification(
+                category,
+                related_ref,
+                f"{dedupe_prefix}:no-admin-recipient",
+                subject,
+                html_body,
+                text_body,
+                "No administrator email recipient is configured.",
+            )
+
+    recipients = parse_recipients(
+        recipient,
+        ";".join(admin_recipients),
+    )
+    results = [
+        deliver_logged_email(
+            settings,
+            target,
+            subject,
+            html_body,
+            text_body,
+            category,
+            related_ref,
+            recipient_dedupe_key(dedupe_prefix, target),
+            attachments,
+        )
+        for target in recipients
+    ]
+    return admin_recipients_valid and all(results)
+
+
 def send_to_admins(
     settings,
     subject,
@@ -1059,7 +1118,7 @@ def send_booking_received_email(settings, booking, logo_url=None):
         )
         + booking_email_details(booking)
     )
-    deliver_logged_email(
+    deliver_email_with_admin_copies(
         settings,
         recipient,
         subject,
@@ -1075,10 +1134,7 @@ def send_booking_received_email(settings, booking, logo_url=None):
         ),
         "booking_received",
         booking["booking_reference"],
-        recipient_dedupe_key(
-            f"booking:{booking['id']}:received",
-            recipient,
-        ),
+        f"booking:{booking['id']}:received",
     )
 
 
@@ -1190,7 +1246,7 @@ def notify_new_enquiry(settings, enquiry):
                     "been received, and our team will get back to you."
                 )
             )
-            deliver_logged_email(
+            deliver_email_with_admin_copies(
                 settings,
                 recipient,
                 subject,
@@ -1205,10 +1261,7 @@ def notify_new_enquiry(settings, enquiry):
                 ),
                 "contact_acknowledgement",
                 str(enquiry["id"]),
-                recipient_dedupe_key(
-                    f"enquiry:{enquiry['id']}:ack",
-                    recipient,
-                ),
+                f"enquiry:{enquiry['id']}:ack",
             )
         if settings.get(setting_key) != "1":
             return
@@ -1267,7 +1320,7 @@ def send_booking_status_email(settings, booking, status, reason=""):
     if status == "Rejected":
         content += email_paragraph(f"Reason: {reason}")
         text += f"\nReason: {reason}\n"
-    deliver_logged_email(
+    deliver_email_with_admin_copies(
         settings,
         recipient,
         subject,
@@ -1275,10 +1328,7 @@ def send_booking_status_email(settings, booking, status, reason=""):
         text,
         f"booking_{status.lower()}",
         booking["booking_reference"],
-        recipient_dedupe_key(
-            f"booking:{booking['id']}:{status.lower()}",
-            recipient,
-        ),
+        f"booking:{booking['id']}:{status.lower()}",
     )
 
 
@@ -4439,7 +4489,7 @@ def _send_ai_escalation(
         + email_paragraph(f"Recent conversation:\n{transcript or message}"),
         email_logo_url(connection),
     )
-    sent = deliver_logged_email(
+    sent = deliver_email_with_admin_copies(
         load_email_settings(connection),
         recipient,
         subject,
@@ -6111,7 +6161,7 @@ def test_email_settings():
         return admin_section("email-settings")
 
     settings = load_email_settings()
-    sent = deliver_logged_email(
+    sent = deliver_email_with_admin_copies(
         settings,
         recipient,
         "Lisa Apartments email configuration test",

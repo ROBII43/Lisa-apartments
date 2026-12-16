@@ -41,6 +41,45 @@ class EmailServiceTests(unittest.TestCase):
         self.assertLessEqual(len(first), 255)
         self.assertNotIn("@", first)
 
+    def test_outgoing_email_is_copied_to_each_configured_admin(self):
+        with patch.object(
+            website,
+            "admin_notification_recipients",
+            return_value=[
+                "admin@example.com",
+                "second-admin@example.com",
+                "GUEST@example.net",
+            ],
+        ), patch.object(
+            website,
+            "deliver_logged_email",
+            return_value=True,
+        ) as deliver:
+            sent = website.deliver_email_with_admin_copies(
+                {},
+                "guest@example.net",
+                "Booking update",
+                "<p>Booking update</p>",
+                "Booking update",
+                "booking_status",
+                "LISA-0001",
+                "booking:1:confirmed",
+            )
+
+        self.assertTrue(sent)
+        self.assertEqual(
+            [call.args[1] for call in deliver.call_args_list],
+            [
+                "guest@example.net",
+                "admin@example.com",
+                "second-admin@example.com",
+            ],
+        )
+        self.assertEqual(
+            len({call.args[7] for call in deliver.call_args_list}),
+            3,
+        )
+
     @patch("email_service.requests.post")
     def test_brevo_api_delivery_uses_encrypted_key_and_message_reference(
         self, post
@@ -837,6 +876,17 @@ class BookingActionEmailTests(unittest.TestCase):
             "consumed_at": consumed_at,
         }
         return self.ActionConnection(record, self.booking.copy())
+
+    def test_booking_acknowledgement_uses_admin_copy_delivery(self):
+        with patch.object(website, "email_logo_url", return_value=""), patch.object(
+            website,
+            "deliver_email_with_admin_copies",
+        ) as deliver:
+            website.send_booking_received_email({}, self.booking)
+
+        self.assertEqual(deliver.call_args.args[1], "guest@example.net")
+        self.assertEqual(deliver.call_args.args[5], "booking_received")
+        self.assertEqual(deliver.call_args.args[7], "booking:8:received")
 
     def test_booking_email_logo_reuses_active_database_connection(self):
         cursor = Mock()

@@ -445,7 +445,7 @@ class AdminControlTests(unittest.TestCase):
             return_value={"provider": "resend"},
         ), patch.object(
             website,
-            "deliver_logged_email",
+            "deliver_email_with_admin_copies",
             return_value=True,
         ) as deliver:
             response = client.post(
