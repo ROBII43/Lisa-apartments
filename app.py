@@ -181,6 +181,7 @@ ROLE_ENDPOINTS = {
         "admin_dashboard",
         "booking_status",
         "update_enquiry_status",
+        "reply_to_enquiry",
         "export_report",
         "export_accommodation_report",
         "send_report_manually",
@@ -737,20 +738,26 @@ def deliver_logged_email(
     force=False,
     stored_html_body=None,
     stored_text_body=None,
+    reply_to_email=None,
 ):
     provider = str(settings.get("provider") or "smtp").strip().lower()
+    effective_reply_to = (
+        str(reply_to_email or settings.get("reply_to_email") or "").strip()
+        or None
+    )
     connection = db()
     cursor = connection.cursor(dictionary=True)
     try:
         cursor.execute(
             """INSERT IGNORE INTO email_logs
-            (dedupe_key, recipient, category, related_ref, subject,
-             html_body, text_body, provider, status, attempts,
+            (dedupe_key, recipient, reply_to_email, category, related_ref,
+             subject, html_body, text_body, provider, status, attempts,
              next_attempt_at)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'Pending Retry',0,%s)""",
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'Pending Retry',0,%s)""",
             (
                 dedupe_key,
                 recipient,
+                effective_reply_to,
                 category,
                 related_ref,
                 subject[:255],
@@ -815,8 +822,11 @@ def deliver_logged_email(
         connection.close()
 
     try:
+        delivery_settings = dict(settings)
+        if effective_reply_to:
+            delivery_settings["reply_to_email"] = effective_reply_to
         delivery_result = send_email(
-            settings,
+            delivery_settings,
             recipient,
             subject,
             html_body,
@@ -968,6 +978,7 @@ def send_to_admins(
     attachments=(),
     stored_html_body=None,
     stored_text_body=None,
+    reply_to_email=None,
 ):
     try:
         recipients = admin_notification_recipients(settings)
@@ -1003,6 +1014,7 @@ def send_to_admins(
             related_ref,
             recipient_dedupe_key(dedupe_prefix, recipient),
             attachments,
+            reply_to_email=reply_to_email,
             stored_html_body=stored_html_body,
             stored_text_body=stored_text_body,
         )
@@ -1275,6 +1287,13 @@ def notify_new_enquiry(settings, enquiry):
             + email_paragraph(f"Type: {enquiry['category'].capitalize()}")
             + email_paragraph(f"Submitted: {enquiry.get('created_at') or 'Not available'}")
             + email_paragraph(f"Message: {enquiry['message']}")
+            + (
+                email_paragraph(
+                    "Reply to this email to respond directly to the guest."
+                )
+                if enquiry.get("email")
+                else ""
+            )
             + f'<p><a href="{html.escape(view_url, quote=True)}">'
             "View this message in the admin dashboard</a></p>"
         )
@@ -1285,11 +1304,17 @@ def notify_new_enquiry(settings, enquiry):
             (
                 f"New {enquiry['category']} from {enquiry['name']} "
                 f"({enquiry['phone']}): {enquiry['message']}\n"
-                f"Admin: {view_url}"
+                + (
+                    "Reply directly to this email to reach the guest.\n"
+                    if enquiry.get("email")
+                    else ""
+                )
+                + f"Admin: {view_url}"
             ),
             "inquiry",
             str(enquiry["id"]),
             f"enquiry:{enquiry['id']}:admin-notice",
+            reply_to_email=enquiry.get("email"),
         )
     except (MySQLConnectorError, RuntimeError, ValueError) as exc:
         app.logger.exception(
@@ -1297,6 +1322,36 @@ def notify_new_enquiry(settings, enquiry):
             enquiry["id"],
             exc,
         )
+
+
+def send_enquiry_reply(settings, enquiry, response):
+    recipient = str(enquiry.get("email") or "").strip()
+    if not valid_email(recipient):
+        raise ValueError("This inquiry does not have a valid reply email address.")
+    subject_line = re.sub(
+        r"[\r\n]+",
+        " ",
+        str(enquiry.get("subject") or "Your inquiry"),
+    ).strip()
+    subject = f"Re: {subject_line}"[:255]
+    content = (
+        email_paragraph(f"Hello {enquiry['name']},")
+        + email_paragraph(response)
+        + email_paragraph("Thank you for contacting Lisa Apartments.")
+    )
+    return deliver_email_with_admin_copies(
+        settings,
+        recipient,
+        subject,
+        branded_email("Reply from Lisa Apartments", content, email_logo_url()),
+        (
+            f"Hello {enquiry['name']},\n\n{response}\n\n"
+            "Thank you for contacting Lisa Apartments."
+        ),
+        "inquiry_reply",
+        str(enquiry["id"]),
+        f"inquiry:{enquiry['id']}:reply:{uuid.uuid4().hex}",
+    )
 
 
 def send_booking_status_email(settings, booking, status, reason=""):
@@ -1767,8 +1822,9 @@ def retry_email_delivery(email_log_id, force=False):
     cursor = connection.cursor(dictionary=True)
     try:
         cursor.execute(
-            """SELECT recipient, category, related_ref, subject, html_body,
-            text_body, dedupe_key, status FROM email_logs WHERE id=%s""",
+            """SELECT recipient, reply_to_email, category, related_ref,
+            subject, html_body, text_body, dedupe_key, status
+            FROM email_logs WHERE id=%s""",
             (email_log_id,),
         )
         entry = cursor.fetchone()
@@ -1811,6 +1867,7 @@ def retry_email_delivery(email_log_id, force=False):
         entry["dedupe_key"],
         attachments,
         force=force,
+        reply_to_email=entry.get("reply_to_email"),
     )
     if entry["category"] == "monthly_report":
         refresh_monthly_report_status(period_start, period_end)
@@ -6292,6 +6349,67 @@ def update_enquiry_status(enquiry_id):
         connection.close()
     flash(
         "Inquiry status updated." if updated else "Inquiry was not found.",
+        "success" if updated else "error",
+    )
+    return admin_section("enquiries")
+
+
+@app.route("/admin/enquiry/<int:enquiry_id>/reply", methods=["POST"])
+@admin_required
+def reply_to_enquiry(enquiry_id):
+    response = request.form.get("response", "").strip()
+    if not response:
+        flash("Write a reply before sending.", "error")
+        return admin_section("enquiries")
+    if len(response) > 10000:
+        flash("Replies must be 10,000 characters or fewer.", "error")
+        return admin_section("enquiries")
+
+    connection = db()
+    cursor = connection.cursor(dictionary=True)
+    try:
+        cursor.execute(
+            "SELECT id, name, email, subject FROM enquiries WHERE id=%s",
+            (enquiry_id,),
+        )
+        enquiry = cursor.fetchone()
+    finally:
+        cursor.close()
+        connection.close()
+
+    if enquiry is None:
+        flash("Inquiry was not found.", "error")
+        return admin_section("enquiries")
+    if not valid_email(str(enquiry.get("email") or "").strip()):
+        flash("This inquiry does not have a valid reply email address.", "error")
+        return admin_section("enquiries")
+
+    try:
+        sent = send_enquiry_reply(load_email_settings(), enquiry, response)
+    except (MySQLConnectorError, RuntimeError, ValueError):
+        app.logger.exception("Could not send a reply to inquiry %s.", enquiry_id)
+        sent = False
+
+    if not sent:
+        flash("Reply could not be sent. Check Email Logs for details.", "error")
+        return admin_section("enquiries")
+
+    connection = db()
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            "UPDATE enquiries SET status='Responded' WHERE id=%s",
+            (enquiry_id,),
+        )
+        updated = cursor.rowcount
+        connection.commit()
+    finally:
+        cursor.close()
+        connection.close()
+    flash(
+        "Reply sent and inquiry marked as responded."
+        if updated
+        else "Reply was sent, but the inquiry could not be found to update.",
         "success" if updated else "error",
     )
     return admin_section("enquiries")

@@ -110,6 +110,7 @@ CREATE TABLE IF NOT EXISTS email_logs (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   dedupe_key VARCHAR(255) NOT NULL UNIQUE,
   recipient VARCHAR(254) NOT NULL,
+  reply_to_email VARCHAR(254) NULL,
   category VARCHAR(50) NOT NULL,
   related_ref VARCHAR(100) NULL,
   subject VARCHAR(255) NOT NULL,

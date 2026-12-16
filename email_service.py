@@ -336,9 +336,12 @@ def send_resend_email(
     text_body,
     attachments,
     timeout,
+    reply_to_email=None,
 ):
     if not valid_email(sender_email) or not valid_email(recipient):
         raise RuntimeError("Resend sender or recipient email address is invalid.")
+    if reply_to_email and not valid_email(reply_to_email):
+        raise RuntimeError("Resend reply-to email address is invalid.")
 
     payload = {
         "from": formataddr((sender_name, sender_email)),
@@ -347,6 +350,8 @@ def send_resend_email(
         "html": html_body,
         "text": text_body,
     }
+    if reply_to_email:
+        payload["reply_to"] = reply_to_email
     if attachments:
         payload["attachments"] = [
             {
@@ -424,9 +429,12 @@ def send_gmail_api_email(
     text_body,
     attachments,
     timeout,
+    reply_to_email=None,
 ):
     if not valid_email(sender_email) or not valid_email(recipient):
         raise RuntimeError("Gmail sender or recipient email address is invalid.")
+    if reply_to_email and not valid_email(reply_to_email):
+        raise RuntimeError("Gmail reply-to email address is invalid.")
     if not client_id or not client_secret or not refresh_token:
         raise RuntimeError(
             "Gmail API credentials are incomplete. Configure the OAuth client "
@@ -436,6 +444,8 @@ def send_gmail_api_email(
     message = EmailMessage()
     message["From"] = formataddr((sender_name, sender_email))
     message["To"] = recipient
+    if reply_to_email:
+        message["Reply-To"] = reply_to_email
     message["Subject"] = subject
     message.set_content(text_body)
     message.add_alternative(html_body, subtype="html")
@@ -577,6 +587,7 @@ def send_email(
     sender_email = str(
         settings.get("sender_email") or sender_fallback
     ).strip()
+    reply_to_email = str(settings.get("reply_to_email") or "").strip()
     timeout_fallback = (
         os.getenv("SMTP_TIMEOUT", "20")
         if provider == "smtp"
@@ -603,7 +614,7 @@ def send_email(
             subject,
             html_body,
             text_body,
-            str(settings.get("reply_to_email") or "").strip(),
+            reply_to_email,
             attachments,
             timeout,
             idempotency_key=idempotency_key,
@@ -630,6 +641,7 @@ def send_email(
             text_body,
             attachments,
             timeout,
+            reply_to_email=reply_to_email or None,
         )
 
     if provider == "gmail":
@@ -653,6 +665,7 @@ def send_email(
             text_body,
             attachments,
             timeout,
+            reply_to_email=reply_to_email or None,
         )
 
     host = str(settings.get("smtp_host") or "").strip()
@@ -674,6 +687,8 @@ def send_email(
         raise RuntimeError("SMTP host and sender email must be configured.")
     if not valid_email(sender_email) or not valid_email(recipient):
         raise RuntimeError("SMTP sender or recipient email address is invalid.")
+    if reply_to_email and not valid_email(reply_to_email):
+        raise RuntimeError("SMTP reply-to email address is invalid.")
     if username and not smtp_password:
         raise RuntimeError(
             "SMTP password is missing. Enter it in Admin → Email Settings."
@@ -686,6 +701,8 @@ def send_email(
     message = EmailMessage()
     message["From"] = formataddr((sender_name, sender_email))
     message["To"] = recipient
+    if reply_to_email:
+        message["Reply-To"] = reply_to_email
     message["Subject"] = subject
     message.set_content(text_body)
     message.add_alternative(html_body, subtype="html")

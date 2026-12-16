@@ -80,6 +80,74 @@ class EmailServiceTests(unittest.TestCase):
             3,
         )
 
+    def test_inquiry_notification_reply_address_is_the_guest(self):
+        enquiry = {
+            "id": 18,
+            "name": "Guest",
+            "email": "guest@example.net",
+            "phone": "0700000000",
+            "subject": "Availability",
+            "category": "inquiry",
+            "created_at": "Today",
+            "message": "Are you available?",
+        }
+        with website.app.test_request_context("/"), patch.object(
+            website,
+            "email_logo_url",
+            return_value="",
+        ), patch.object(
+            website,
+            "deliver_email_with_admin_copies",
+            return_value=True,
+        ), patch.object(
+            website,
+            "send_to_admins",
+            return_value=True,
+        ) as send_to_admins:
+            website.notify_new_enquiry(
+                {"notify_inquiries": "1"},
+                enquiry,
+            )
+
+        self.assertEqual(
+            send_to_admins.call_args.kwargs["reply_to_email"],
+            "guest@example.net",
+        )
+        self.assertIn(
+            "Reply directly to this email",
+            send_to_admins.call_args.args[3],
+        )
+
+    @patch("email_service.urlopen")
+    def test_gmail_api_delivery_sets_reply_to_header(self, urlopen):
+        token_response = MagicMock()
+        token_response.read.return_value = b'{"access_token":"access-token"}'
+        token_response.__enter__.return_value = token_response
+        delivery_response = MagicMock()
+        delivery_response.read.return_value = b'{"id":"gmail-message-id"}'
+        delivery_response.__enter__.return_value = delivery_response
+        urlopen.side_effect = [token_response, delivery_response]
+
+        email_service.send_gmail_api_email(
+            "client-id",
+            "client-secret",
+            "refresh-token",
+            "sender@example.com",
+            "Lisa Apartments",
+            "admin@example.net",
+            "New inquiry",
+            "<p>Message</p>",
+            "Message",
+            (),
+            20,
+            reply_to_email="guest@example.net",
+        )
+
+        gmail_request = urlopen.call_args_list[1].args[0]
+        payload = json.loads(gmail_request.data)
+        raw_message = base64.urlsafe_b64decode(payload["raw"] + "===")
+        self.assertIn(b"Reply-To: guest@example.net", raw_message)
+
     @patch("email_service.requests.post")
     def test_brevo_api_delivery_uses_encrypted_key_and_message_reference(
         self, post
@@ -310,7 +378,11 @@ class EmailServiceTests(unittest.TestCase):
         attachment = b"report contents"
 
         result = email_service.send_email(
-            {"provider": "resend", "sender_name": "Lisa Apartments"},
+            {
+                "provider": "resend",
+                "sender_name": "Lisa Apartments",
+                "reply_to_email": "replies@example.com",
+            },
             "guest@example.net",
             "Test subject",
             "<p>Message</p>",
@@ -331,6 +403,7 @@ class EmailServiceTests(unittest.TestCase):
         self.assertEqual(payload["subject"], "Test subject")
         self.assertEqual(payload["html"], "<p>Message</p>")
         self.assertEqual(payload["text"], "Message")
+        self.assertEqual(payload["reply_to"], "replies@example.com")
         self.assertEqual(
             payload["attachments"],
             [
@@ -573,6 +646,7 @@ class EmailServiceTests(unittest.TestCase):
                 "smtp_username": "sender@example.com",
                 "sender_email": "sender@example.com",
                 "sender_name": "Lisa Apartments",
+                "reply_to_email": "replies@example.com",
             },
             "guest@example.net",
             "Test subject",
@@ -588,6 +662,10 @@ class EmailServiceTests(unittest.TestCase):
         smtp.starttls.assert_called_once_with(context=ssl_context.return_value)
         smtp.login.assert_called_once_with("sender@example.com", "test-password")
         smtp.send_message.assert_called_once()
+        self.assertEqual(
+            smtp.send_message.call_args.args[0]["Reply-To"],
+            "replies@example.com",
+        )
         self.assertEqual(result.provider, "smtp")
 
     @patch.dict(os.environ, {"RESEND_API_KEY": "", "SMTP_PASSWORD": ""})

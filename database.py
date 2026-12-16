@@ -520,6 +520,7 @@ def _ensure_schema_locked():
         )
 
         for column, definition in (
+            ("reply_to_email", "VARCHAR(254) NULL"),
             ("provider", "VARCHAR(30) NOT NULL DEFAULT 'smtp'"),
             ("provider_message_id", "VARCHAR(255) NULL"),
             ("http_status_code", "SMALLINT UNSIGNED NULL"),

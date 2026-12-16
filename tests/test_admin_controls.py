@@ -460,6 +460,70 @@ class AdminControlTests(unittest.TestCase):
         self.assertEqual(deliver.call_args.args[1], "test@example.com")
         self.assertEqual(deliver.call_args.args[5], "test_email")
 
+    def test_admin_can_reply_to_an_inquiry_by_email(self):
+        admin_cursor = Mock()
+        admin_cursor.fetchone.return_value = {
+            "id": 1,
+            "username": "owner",
+            "role": "booking_manager",
+        }
+        admin_connection = Mock()
+        admin_connection.cursor.return_value = admin_cursor
+
+        enquiry_cursor = Mock()
+        enquiry_cursor.fetchone.return_value = {
+            "id": 12,
+            "name": "Guest",
+            "email": "guest@example.net",
+            "subject": "Availability",
+        }
+        enquiry_connection = Mock()
+        enquiry_connection.cursor.return_value = enquiry_cursor
+
+        update_cursor = Mock()
+        update_cursor.rowcount = 1
+        update_connection = Mock()
+        update_connection.cursor.return_value = update_cursor
+
+        client = website.app.test_client()
+        with client.session_transaction() as session:
+            session["admin_id"] = 1
+            session["_csrf_token"] = "csrf-test"
+
+        with patch.object(
+            website,
+            "db",
+            side_effect=[admin_connection, enquiry_connection, update_connection],
+        ), patch.object(
+            website,
+            "load_email_settings",
+            return_value={"provider": "smtp"},
+        ), patch.object(
+            website,
+            "email_logo_url",
+            return_value="",
+        ), patch.object(
+            website,
+            "deliver_email_with_admin_copies",
+            return_value=True,
+        ) as deliver:
+            response = client.post(
+                "/admin/enquiry/12/reply",
+                data={
+                    "csrf_token": "csrf-test",
+                    "response": "Yes, we have availability.",
+                },
+            )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(deliver.call_args.args[1], "guest@example.net")
+        self.assertEqual(deliver.call_args.args[5], "inquiry_reply")
+        self.assertIn("Yes, we have availability.", deliver.call_args.args[4])
+        self.assertIn(
+            "UPDATE enquiries SET status='Responded'",
+            update_cursor.execute.call_args.args[0],
+        )
+
     def test_test_email_route_blocks_requests_over_rate_limit(self):
         admin_cursor = Mock()
         admin_cursor.fetchone.side_effect = [
