@@ -239,10 +239,92 @@ document.addEventListener("DOMContentLoaded", () => {
   const availabilityStatus = document.querySelector("#availability-status");
   const apartmentSelect = document.querySelector("#apartment-id");
   const guestCount = document.querySelector("#guest-count");
-  if (checkIn && checkOut && availabilityStatus && apartmentSelect && guestCount) {
+  const roomCount = document.querySelector("#room-count");
+  const summaryMessage = document.querySelector("#booking-summary-message");
+  if (
+    checkIn &&
+    checkOut &&
+    availabilityStatus &&
+    apartmentSelect &&
+    guestCount &&
+    roomCount
+  ) {
     let availabilityTimer;
+    const formatCurrency = (amount) => Number(amount).toLocaleString("en-KE", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+    const updateBookingSummary = () => {
+      const option = apartmentSelect.selectedOptions[0];
+      const selected = Boolean(apartmentSelect.value);
+      const rooms = Number(roomCount.value);
+      const guests = Number(guestCount.value);
+      const capacityPerRoom = Number(option?.dataset.capacityPerRoom || 0);
+      const rate = Number(option?.dataset.pricePerRoomNight || 0);
+      const validRooms = Number.isInteger(rooms) && rooms >= 1 && rooms <= 1000;
+      const validGuests = Number.isInteger(guests) && guests >= 1 && guests <= 2000;
+      const capacity = validRooms && selected ? capacityPerRoom * rooms : 0;
+      const nights = checkIn.value && checkOut.value > checkIn.value
+        ? Math.round(
+          (new Date(`${checkOut.value}T00:00:00Z`) -
+            new Date(`${checkIn.value}T00:00:00Z`)) / 86400000,
+        )
+        : 0;
+
+      guestCount.max = String(capacity || 2000);
+      const capacityError = selected && validRooms && validGuests && guests > capacity;
+      guestCount.setCustomValidity(
+        capacityError
+          ? `This category and room count can accommodate up to ${capacity} guests.`
+          : "",
+      );
+
+      document.querySelector("#summary-category").textContent =
+        selected ? option.textContent.trim() : "Choose a category";
+      document.querySelector("#summary-rooms").textContent =
+        validRooms ? String(rooms) : "Enter at least 1 room";
+      document.querySelector("#summary-guests").textContent =
+        validGuests ? String(guests) : "Enter at least 1 guest";
+      document.querySelector("#summary-capacity").textContent =
+        capacity ? `${capacity} guests` : "—";
+      document.querySelector("#summary-dates").textContent =
+        checkIn.value && checkOut.value
+          ? `${checkIn.value} to ${checkOut.value}`
+          : "Choose dates";
+      document.querySelector("#summary-nights").textContent =
+        nights ? String(nights) : "—";
+      document.querySelector("#summary-rate").textContent =
+        selected ? `KSh ${formatCurrency(rate)}` : "—";
+      document.querySelector("#summary-total").textContent =
+        selected && nights && validRooms
+          ? `KSh ${formatCurrency(rate * rooms * nights)}`
+          : "—";
+
+      let message = "Choose a room category and dates to calculate your estimate.";
+      let hasError = false;
+      if (selected && !validRooms) {
+        message = "Enter a valid number of rooms.";
+        hasError = true;
+      } else if (selected && !validGuests) {
+        message = "Enter at least one guest.";
+        hasError = true;
+      } else if (capacityError) {
+        message = `Capacity exceeded: ${rooms} room(s) can accommodate up to ${capacity} guests.`;
+        hasError = true;
+      } else if (selected && checkIn.value && checkOut.value <= checkIn.value) {
+        message = "Check-out must be later than check-in.";
+        hasError = true;
+      } else if (selected && nights) {
+        message = `Estimate for ${rooms} room(s) and ${nights} night(s); the room rate is charged per room, not per guest.`;
+      } else if (selected) {
+        message = `Up to ${capacityPerRoom} guest(s) per room. Choose dates to see your total.`;
+      }
+      summaryMessage.textContent = message;
+      summaryMessage.classList.toggle("is-error", hasError);
+    };
     const checkAvailability = () => {
       window.clearTimeout(availabilityTimer);
+      updateBookingSummary();
       if (!checkIn.value || !checkOut.value) {
         availabilityStatus.textContent = "";
         availabilityStatus.className = "availability-status";
@@ -254,6 +336,7 @@ document.addEventListener("DOMContentLoaded", () => {
           check_out: checkOut.value,
           apartment_id: apartmentSelect.value,
           guests: guestCount.value,
+          rooms: roomCount.value,
         });
         availabilityStatus.textContent = "Checking availability...";
         availabilityStatus.className = "availability-status is-loading";
@@ -265,17 +348,28 @@ document.addEventListener("DOMContentLoaded", () => {
             const category = [...data.available, ...data.unavailable]
               .find((item) => String(item.id) === apartmentSelect.value);
             const availableRooms = category?.available_room_count || 0;
-            availabilityStatus.textContent = availableRooms
-              ? `${availableRooms} room${availableRooms === 1 ? "" : "s"} available for ${data.nights} night${data.nights === 1 ? "" : "s"} · estimated total KSh ${Number(category.estimated_total).toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`
-              : "No rooms in this category are available for these dates and guest count.";
-            availabilityStatus.className = `availability-status ${availableRooms ? "is-available" : "is-unavailable"}`;
+            if (!category) {
+              availabilityStatus.textContent =
+                "This room category is no longer available. Reload and choose another category.";
+              availabilityStatus.className = "availability-status is-unavailable";
+            } else if (!category.guest_capacity_sufficient) {
+              availabilityStatus.textContent =
+                `These rooms can accommodate up to ${category.total_guest_capacity} guests.`;
+              availabilityStatus.className = "availability-status is-unavailable";
+            } else if (availableRooms < Number(roomCount.value)) {
+              availabilityStatus.textContent =
+                `Only ${availableRooms} room(s) are available; ${roomCount.value} requested.`;
+              availabilityStatus.className = "availability-status is-unavailable";
+            } else {
+              availabilityStatus.textContent =
+                `${availableRooms} room(s) available for ${data.nights} night(s) · ` +
+                `estimated total for ${roomCount.value} room(s) KSh ${formatCurrency(category.estimated_total)}.`;
+              availabilityStatus.className = "availability-status is-available";
+            }
           } else {
             const choices = data.available.map((category) => {
-              const rate = Number(category.estimated_total).toLocaleString("en-KE", {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-              });
-              return `${category.name}: ${category.available_room_count} available, KSh ${rate} total`;
+              const rate = formatCurrency(category.estimated_total);
+              return `${category.name}: ${category.available_room_count} available, KSh ${rate} total for ${roomCount.value} room(s)`;
             });
             availabilityStatus.textContent = choices.length
               ? `For ${data.nights} night${data.nights === 1 ? "" : "s"}: ${choices.join(" · ")}.`
@@ -291,7 +385,11 @@ document.addEventListener("DOMContentLoaded", () => {
     checkIn.addEventListener("change", checkAvailability);
     checkOut.addEventListener("change", checkAvailability);
     apartmentSelect.addEventListener("change", checkAvailability);
+    guestCount.addEventListener("input", checkAvailability);
     guestCount.addEventListener("change", checkAvailability);
+    roomCount.addEventListener("input", checkAvailability);
+    roomCount.addEventListener("change", checkAvailability);
+    updateBookingSummary();
   }
 });
 

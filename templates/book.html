@@ -21,14 +21,29 @@
       <label for="guest-name">Full name <span class="required-mark">*</span><input id="guest-name" name="guest_name" required autocomplete="name" placeholder="Your name"></label>
       <label for="guest-phone">Phone or WhatsApp <span class="required-mark">*</span><input id="guest-phone" name="guest_phone" type="tel" required autocomplete="tel" placeholder="How can we reach you?"></label>
       <label for="guest-email">Email address<input id="guest-email" type="email" name="guest_email" autocomplete="email" placeholder="name@example.com"></label>
-      <label for="apartment-id">Room category<select id="apartment-id" name="apartment_id"><option value="" {% if not request.args.get('apartment_id') %}selected{% endif %}>I'm open to options</option>{% for a in apartments %}<option value="{{ a.id }}" {% if request.args.get('apartment_id') == a.id|string %}selected{% endif %}>{{ a.name }} · KSh {{ "{:,.2f}".format(a.effective_price_per_night) }} per room/night</option>{% endfor %}</select></label>
+      <label for="apartment-id">Room category <span class="required-mark">*</span><select id="apartment-id" name="apartment_id" required><option value="" disabled {% if not request.args.get('apartment_id') %}selected{% endif %}>Select a room category</option>{% for a in apartments %}<option value="{{ a.id }}" data-price-per-room-night="{{ a.effective_price_per_night }}" data-capacity-per-room="{{ a.capacity }}" {% if request.args.get('apartment_id') == a.id|string %}selected{% endif %}>{{ a.name }} · KSh {{ "{:,.2f}".format(a.effective_price_per_night) }} per room/night</option>{% endfor %}</select></label>
       <label for="check-in">Check-in <span class="required-mark">*</span><input id="check-in" type="date" name="check_in" min="{{ nairobi_today_iso() }}" required></label>
       <label for="check-out">Check-out <span class="required-mark">*</span><input id="check-out" type="date" name="check_out" min="{{ nairobi_today_iso() }}" required></label>
       <label for="check-in-time">Check-in time (optional)<input id="check-in-time" type="time" name="check_in_time" step="60"></label>
       <label for="check-out-time">Check-out time (optional)<input id="check-out-time" type="time" name="check_out_time" step="60"></label>
       <p class="stay-length" id="stay-length" aria-live="polite">Choose your dates to see the length of your stay.</p>
       <p class="availability-status" id="availability-status" aria-live="polite"></p>
-      <label for="guest-count">Number of guests<select id="guest-count" name="guests">{% for n in range(1,21) %}<option value="{{ n }}">{{ n }} {% if n == 1 %}guest{% else %}guests{% endif %}</option>{% endfor %}</select></label>
+      <label for="room-count">Number of rooms <span class="required-mark">*</span><input id="room-count" name="rooms" type="number" min="1" max="1000" step="1" value="1" required></label>
+      <label for="guest-count">Number of guests <span class="required-mark">*</span><input id="guest-count" name="guests" type="number" min="1" max="2000" step="1" value="1" required></label>
+      <div class="full booking-price-summary" id="booking-price-summary" aria-live="polite">
+        <h3>Booking price breakdown</h3>
+        <dl>
+          <div><dt>Room category</dt><dd id="summary-category">Choose a category</dd></div>
+          <div><dt>Rooms</dt><dd id="summary-rooms">1</dd></div>
+          <div><dt>Guests</dt><dd id="summary-guests">1</dd></div>
+          <div><dt>Maximum capacity</dt><dd id="summary-capacity">—</dd></div>
+          <div><dt>Check-in / check-out</dt><dd id="summary-dates">Choose dates</dd></div>
+          <div><dt>Nights</dt><dd id="summary-nights">—</dd></div>
+          <div><dt>Price per room per night</dt><dd id="summary-rate">—</dd></div>
+          <div class="summary-total"><dt>Total amount payable</dt><dd id="summary-total">—</dd></div>
+        </dl>
+        <p id="booking-summary-message" role="status">Choose a room category and dates to calculate your estimate.</p>
+      </div>
       <label class="full" for="guest-notes">Anything else we should know?<textarea id="guest-notes" name="notes" rows="4" placeholder="Share any questions or details that could help us assist you."></textarea></label>
     </div>
     <button class="btn btn-dark form-submit" type="submit">Send stay enquiry <span aria-hidden="true">↗</span></button>

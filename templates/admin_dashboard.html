@@ -64,7 +64,7 @@
 
   <section class="admin-panel" id="bookings">
     <div class="admin-panel-heading"><div><span class="eyebrow">GUEST JOURNEY</span><h2>Booking requests</h2></div><span class="admin-count">{{ bookings|length }} recent · {{ total }} total</span></div>
-    <div class="table-scroll"><table><thead><tr><th>Guest</th><th>Stay</th><th>Apartment</th><th>Guests</th><th>Contact</th><th>Status</th><th>Update</th></tr></thead><tbody>
+    <div class="table-scroll"><table><thead><tr><th>Guest</th><th>Stay</th><th>Apartment</th><th>Rooms</th><th>Nights</th><th>Guests</th><th>Contact</th><th>Booking value</th><th>Status</th><th>Update</th></tr></thead><tbody>
       {% for b in bookings %}
         <tr>
           <td><strong>{{ b.guest_name }}</strong>{% if b.booking_reference %}<small class="booking-reference">{{ b.booking_reference }}</small>{% endif %}</td>
@@ -73,12 +73,15 @@
             <span><strong>Out</strong> {{ b.check_out }} <small>{{ b.check_out_time_display or 'Time not specified' }}</small></span>
           </td>
           <td>{{ b.apartment_name or 'Any available' }}</td>
+          <td>{{ b.rooms_booked or 1 }}</td>
+          <td>{{ b.nights or '—' }}</td>
           <td>{{ b.guests }}</td>
           <td><a href="tel:{{ b.guest_phone|replace(' ', '') }}">{{ b.guest_phone }}</a>{% if b.guest_email %}<br><a href="mailto:{{ b.guest_email }}">{{ b.guest_email }}</a>{% endif %}</td>
+          <td>{% if b.booking_value is not none %}KSh {{ "{:,.2f}".format(b.booking_value) }}{% else %}Not available{% endif %}</td>
           <td><span class="status status-{{ b.status|lower }}">{{ b.status }}</span></td>
           <td><form method="post" action="{{ url_for('booking_status', booking_id=b.id) }}" class="inline-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><select name="status" aria-label="Booking status">{% for s in status_options[b.id] %}<option value="{{ s }}" {% if b.status==s %}selected{% endif %}>{{ s }}</option>{% endfor %}</select><input name="reason" aria-label="Rejection reason if rejecting" placeholder="Reason if rejecting"><button class="small-btn">Save</button></form></td>
         </tr>
-      {% else %}<tr><td colspan="7" class="table-empty">No booking requests yet.</td></tr>{% endfor %}
+      {% else %}<tr><td colspan="10" class="table-empty">No booking requests yet.</td></tr>{% endfor %}
     </tbody></table></div>
   </section>
 
@@ -103,11 +106,11 @@
           <form method="post" action="{{ url_for('update_apartment_category', category_id=a.id) }}" class="admin-edit-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <label>Category name<input name="name" value="{{ a.name }}" required maxlength="150"></label>
-            <label>Nightly rate (KSh)<input name="price_per_night" type="number" min="0" step="0.01" value="{{ a.price_per_night }}" required></label>
+            <label>Price per room per night (KSh)<input name="price_per_night" type="number" min="0" step="0.01" value="{{ a.price_per_night }}" required></label>
             <label>Starting room number<input name="room_start" type="number" min="1" max="99999" value="{{ a.room_start }}" required></label>
             <label>Ending room number<input name="room_end" type="number" min="1" max="99999" value="{{ a.room_end }}" required></label>
             <p class="admin-panel-note">Room count: <strong data-room-total>{{ a.total_rooms }}</strong></p>
-            <label>Maximum guests<select name="capacity">{% for n in range(1,21) %}<option value="{{ n }}" {% if a.capacity == n %}selected{% endif %}>{{ n }}</option>{% endfor %}</select></label>
+            <label>Maximum guests per room<select name="capacity">{% for n in range(1, 2 if a.category_key == 'economy' else 3) %}<option value="{{ n }}" {% if a.capacity == n %}selected{% endif %}>{{ n }}</option>{% endfor %}</select></label>
             <label class="admin-field-full">Amenities, separated by commas<input name="amenities" value="{{ a.amenities or '' }}" placeholder="Wi-Fi, kitchen, parking"></label>
             <label class="admin-field-full">Description<textarea name="description" rows="3">{{ a.description or '' }}</textarea></label>
             <fieldset class="admin-field-full discount-settings">

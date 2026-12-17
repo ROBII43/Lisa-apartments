@@ -55,6 +55,10 @@ CREATE TABLE IF NOT EXISTS bookings (
   check_out DATE NOT NULL,
   check_out_time TIME NULL,
   guests INT NOT NULL DEFAULT 1,
+  rooms_booked INT NOT NULL DEFAULT 1,
+  nights INT NOT NULL DEFAULT 1,
+  price_per_room_per_night DECIMAL(10,2) NULL,
+  capacity_per_room INT NULL,
   notes TEXT,
   booking_value DECIMAL(10,2) NULL,
   original_booking_value DECIMAL(10,2) NULL,
@@ -65,6 +69,17 @@ CREATE TABLE IF NOT EXISTS bookings (
   CONSTRAINT fk_booking_apartment FOREIGN KEY (apartment_id) REFERENCES apartments(id) ON DELETE SET NULL,
   CONSTRAINT fk_booking_room FOREIGN KEY (room_id) REFERENCES apartment_rooms(id) ON DELETE SET NULL,
   INDEX idx_booking_room_dates (room_id, status, check_in, check_out)
+);
+
+CREATE TABLE IF NOT EXISTS booking_rooms (
+  booking_id INT NOT NULL,
+  room_id INT NOT NULL,
+  PRIMARY KEY (booking_id, room_id),
+  INDEX idx_booking_rooms_room_booking (room_id, booking_id),
+  CONSTRAINT fk_booking_rooms_booking
+    FOREIGN KEY (booking_id) REFERENCES bookings(id) ON DELETE CASCADE,
+  CONSTRAINT fk_booking_rooms_room
+    FOREIGN KEY (room_id) REFERENCES apartment_rooms(id) ON DELETE RESTRICT
 );
 
 CREATE TABLE IF NOT EXISTS enquiries (

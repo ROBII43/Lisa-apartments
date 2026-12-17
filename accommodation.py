@@ -138,6 +138,27 @@ def category_pricing(category, today=None):
     }
 
 
+def _booking_room_ids(booking):
+    value = booking.get("room_ids")
+    if isinstance(value, str):
+        values = value.split(",")
+    elif isinstance(value, (list, tuple, set)):
+        values = value
+    else:
+        values = ()
+    room_ids = []
+    for item in values:
+        try:
+            room_id = int(item)
+        except (TypeError, ValueError):
+            continue
+        if room_id not in room_ids:
+            room_ids.append(room_id)
+    if not room_ids and booking.get("room_id") is not None:
+        room_ids.append(booking["room_id"])
+    return room_ids
+
+
 def build_accommodation_report(categories, rooms, bookings, start, end, today):
     accepted_statuses = {"Confirmed", "Approved", "Completed"}
     category_rows = {
@@ -202,26 +223,20 @@ def build_accommodation_report(categories, rooms, bookings, start, end, today):
                 )
 
         if booking.get("status") not in accepted_statuses:
-            if (
-                booking.get("room_id") is not None
-                and booking.get("status") == "Pending"
-                and check_in <= today < check_out
-            ):
-                room_bookings_today.setdefault(
-                    booking["room_id"],
-                    booking["status"],
-                )
+            if booking.get("status") == "Pending" and check_in <= today < check_out:
+                for room_id in _booking_room_ids(booking):
+                    room_bookings_today.setdefault(room_id, booking["status"])
             continue
 
         overlap_start = max(start, check_in)
         overlap_end = min(end + timedelta(days=1), check_out)
-        room_id = booking.get("room_id")
-        if room_id is not None and overlap_end > overlap_start:
-            booked_intervals.setdefault(room_id, []).append(
-                (overlap_start, overlap_end)
-            )
-        if booking.get("room_id") is not None and check_in <= today < check_out:
-            room_bookings_today[booking["room_id"]] = booking["status"]
+        for room_id in _booking_room_ids(booking):
+            if overlap_end > overlap_start:
+                booked_intervals.setdefault(room_id, []).append(
+                    (overlap_start, overlap_end)
+                )
+            if check_in <= today < check_out:
+                room_bookings_today[room_id] = booking["status"]
 
         if start <= check_in <= end:
             month_key = check_in.strftime("%Y-%m")

@@ -13,7 +13,11 @@
         <dt>Email</dt><dd>{{ action.guest_email or 'Not provided' }}</dd>
         <dt>Apartment</dt><dd>{{ action.apartment_name or 'Any available' }}</dd>
         <dt>Dates</dt><dd>{{ action.check_in }} to {{ action.check_out }}</dd>
+        <dt>Rooms</dt><dd>{{ action.rooms_booked or 1 }}</dd>
+        <dt>Nights</dt><dd>{{ action.nights or 'Not available' }}</dd>
         <dt>Guests</dt><dd>{{ action.guests }}</dd>
+        <dt>Price per room per night</dt><dd>{% if action.price_per_room_per_night is not none %}KSh {{ "{:,.2f}".format(action.price_per_room_per_night) }}{% else %}Not available{% endif %}</dd>
+        <dt>Total booking value</dt><dd>{% if action.booking_value is not none %}KSh {{ "{:,.2f}".format(action.booking_value) }}{% else %}Not available{% endif %}</dd>
       </dl>
       <form method="post" class="email-action-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

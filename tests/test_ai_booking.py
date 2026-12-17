@@ -63,6 +63,36 @@ class AvailabilityCursor:
         return self.rows[0] if self.rows else None
 
 
+class BookingInsertCursor:
+    def __init__(self, room_count):
+        self.rooms = [
+            {"id": room_id, "room_number": room_id}
+            for room_id in range(1, room_count + 1)
+        ]
+        self.rows = []
+        self.lastrowid = 91
+        self.inserted_booking = None
+        self.assigned_rooms = []
+
+    def execute(self, query, params=()):
+        if "FROM apartment_rooms r" in query:
+            self.rows = self.rooms
+        elif query.startswith("SELECT id FROM bookings"):
+            self.rows = []
+        elif query.startswith("INSERT INTO bookings"):
+            self.inserted_booking = params
+        elif query.startswith("INSERT INTO booking_rooms"):
+            self.assigned_rooms.append(params[1])
+        else:
+            self.rows = []
+
+    def fetchall(self):
+        return self.rows
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+
 class AiBookingTests(unittest.TestCase):
     def booking_arguments(self, **overrides):
         arguments = {
@@ -150,6 +180,7 @@ class AiBookingTests(unittest.TestCase):
         selected = {
             "id": 7,
             "name": "Standard Rooms",
+            "capacity": 2,
             "price_per_night": Decimal("4000.00"),
             "discount_enabled": True,
             "discount_type": "percentage",
@@ -159,7 +190,13 @@ class AiBookingTests(unittest.TestCase):
         }
 
         cursor = BookingCursor()
-        with patch.object(website, "nairobi_today", return_value=today):
+        with patch.object(website, "nairobi_today", return_value=today), patch(
+            "accommodation.nairobi_today",
+            return_value=today,
+        ), patch(
+            "booking_dates.nairobi_today",
+            return_value=today,
+        ):
             booking_id, _reference, booking_value = website.insert_pending_booking(
                 cursor,
                 dict(booking),
@@ -169,22 +206,149 @@ class AiBookingTests(unittest.TestCase):
         self.assertEqual(booking_id, 91)
         self.assertEqual(booking_value, Decimal("7200.00"))
         self.assertEqual(cursor.inserted_booking[5], 7)
-        self.assertEqual(cursor.inserted_booking[12:16], (
+        self.assertEqual(cursor.inserted_booking[16:20], (
             Decimal("7200.00"),
             Decimal("8000.00"),
             Decimal("800.00"),
             True,
         ))
 
+        one_night_booking = dict(
+            booking,
+            check_out=date(2026, 12, 9),
+        )
+        no_discount_category = dict(
+            selected,
+            discount_enabled=False,
+            discount_value=Decimal("0"),
+        )
+        one_night_cursor = BookingCursor()
+        with patch.object(website, "nairobi_today", return_value=today), patch(
+            "accommodation.nairobi_today",
+            return_value=today,
+        ), patch(
+            "booking_dates.nairobi_today",
+            return_value=today,
+        ):
+            _booking_id, _reference, one_night_total = (
+                website.insert_pending_booking(
+                    one_night_cursor,
+                    one_night_booking,
+                    no_discount_category,
+                )
+            )
+        self.assertEqual(one_night_total, Decimal("4000.00"))
+        self.assertEqual(one_night_cursor.inserted_booking[10], 2)
+
         overlapping_cursor = BookingCursor(busy_ids={7})
-        with patch.object(website, "nairobi_today", return_value=today):
-            with self.assertRaisesRegex(ValueError, "No rooms are currently available"):
+        with patch.object(website, "nairobi_today", return_value=today), patch(
+            "accommodation.nairobi_today",
+            return_value=today,
+        ), patch(
+            "booking_dates.nairobi_today",
+            return_value=today,
+        ):
+            with self.assertRaisesRegex(ValueError, "Only 0 room\\(s\\) are available"):
                 website.insert_pending_booking(
                     overlapping_cursor,
                     dict(booking),
                     selected,
                 )
         self.assertIsNone(overlapping_cursor.inserted_booking)
+
+    def test_booking_summary_states_room_rate_is_not_per_guest(self):
+        summary = website._ai_booking_summary(
+            {
+                "check_in": date(2026, 12, 8),
+                "check_out": date(2026, 12, 9),
+                "guests": 2,
+                "guest_name": "Amina Guest",
+                "guest_phone": "+254700000000",
+                "guest_email": "amina@example.com",
+                "check_in_time": None,
+                "check_out_time": None,
+                "notes": None,
+            },
+            {
+                "name": "Standard Rooms",
+                "room_start": 1,
+                "room_end": 20,
+                "effective_price_per_night": Decimal("4000.00"),
+                "original_price": Decimal("4000.00"),
+                "discount_active": False,
+                "available_room_count": 1,
+            },
+        )
+
+        self.assertIn("Guests: 2", summary)
+        self.assertIn("KSh 4,000.00 per room per night", summary)
+        self.assertIn(
+            "KSh 4,000.00 for one room for the full stay (1 night)",
+            summary,
+        )
+        self.assertIn("guest count does not multiply the room rate", summary)
+
+    def test_room_capacity_and_multinight_price_matrix(self):
+        cases = (
+            ("Economy Rooms", 2000, 1, 1, 1, 1, 2000),
+            ("Economy Rooms", 2000, 1, 1, 2, 1, None),
+            ("Standard Rooms", 4000, 2, 1, 2, 1, 4000),
+            ("Standard Rooms", 4000, 2, 1, 3, 1, None),
+            ("Economy Rooms", 2000, 1, 2, 2, 1, 4000),
+            ("Standard Rooms", 4000, 2, 2, 4, 1, 8000),
+            ("Standard Rooms", 4000, 2, 2, 5, 1, None),
+            ("Economy Rooms", 2000, 1, 1, 1, 2, 4000),
+            ("Standard Rooms", 4000, 2, 1, 2, 2, 8000),
+        )
+        check_in = date.today() + timedelta(days=3)
+
+        for name, price, capacity, rooms, guests, nights, expected in cases:
+            with self.subTest(
+                name=name,
+                rooms=rooms,
+                guests=guests,
+                nights=nights,
+            ):
+                cursor = BookingInsertCursor(rooms)
+                booking = {
+                    "guest_name": "Amina Guest",
+                    "guest_phone": "+254700000000",
+                    "guest_email": "amina@example.com",
+                    "apartment_id": 7,
+                    "check_in": check_in,
+                    "check_in_time": None,
+                    "check_out": check_in + timedelta(days=nights),
+                    "check_out_time": None,
+                    "guests": guests,
+                    "rooms_booked": rooms,
+                    "notes": None,
+                }
+                selected = {
+                    "id": 7,
+                    "name": name,
+                    "capacity": capacity,
+                    "price_per_night": Decimal(price),
+                    "discount_enabled": False,
+                }
+
+                if expected is None:
+                    with self.assertRaisesRegex(ValueError, "accommodate up to"):
+                        website.insert_pending_booking(cursor, booking, selected)
+                    self.assertIsNone(cursor.inserted_booking)
+                    continue
+
+                with patch("booking_dates.nairobi_today", return_value=check_in):
+                    _booking_id, _reference, actual = (
+                        website.insert_pending_booking(
+                            cursor,
+                            booking,
+                            selected,
+                        )
+                    )
+                self.assertEqual(actual, Decimal(expected))
+                self.assertEqual(len(cursor.assigned_rooms), rooms)
+                self.assertEqual(cursor.inserted_booking[10], guests)
+                self.assertEqual(cursor.inserted_booking[11], rooms)
 
     def test_confirmation_requires_an_explicit_confirmation_message(self):
         self.assertEqual(website._ai_confirmation_intent("CONFIRM"), "confirm")
@@ -555,6 +719,7 @@ class AiBookingTests(unittest.TestCase):
                 "ai_model": "gpt-4o-mini",
             }),
             patch.object(website, "nairobi_today", return_value=date(2026, 12, 6)),
+            patch("booking_dates.nairobi_today", return_value=date(2026, 12, 6)),
             patch.object(website, "db", side_effect=repository.connect),
             patch.object(website, "call_configured_ai", return_value=tool_response) as ai_call,
             patch.object(website, "load_email_settings", return_value={"notify_bookings": "0"}),

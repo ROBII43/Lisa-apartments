@@ -87,7 +87,7 @@ class BookingDateTests(unittest.TestCase):
             )
 
     def test_ai_validation_uses_the_shared_nairobi_date_range(self):
-        with patch.object(website, "nairobi_today", return_value=self.TODAY):
+        with patch("booking_dates.nairobi_today", return_value=self.TODAY):
             self.assertEqual(
                 website._ai_date_range("2026-12-07", "2026-12-08"),
                 (date(2026, 12, 7), date(2026, 12, 8)),
@@ -238,15 +238,16 @@ class BookingDateTests(unittest.TestCase):
             }],
         )
 
-        result = website._ai_live_availability(
-            cursor,
-            {
-                "check_in": "2026-12-12",
-                "check_out": "2026-12-13",
-                "guests": 1,
-            },
-            apartment_listings,
-        )
+        with patch("booking_dates.nairobi_today", return_value=self.TODAY):
+            result = website._ai_live_availability(
+                cursor,
+                {
+                    "check_in": "2026-12-12",
+                    "check_out": "2026-12-13",
+                    "guests": 1,
+                },
+                apartment_listings,
+            )
 
         self.assertEqual(result["available"][0]["price_per_night"], "4000.00")
         self.assertEqual(result["available"][0]["amenities"], "Wi-Fi, kitchen")

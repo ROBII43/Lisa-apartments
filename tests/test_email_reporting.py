@@ -1035,6 +1035,8 @@ class BookingActionEmailTests(unittest.TestCase):
         connection = self.action_connection()
         client = website.app.test_client()
         with client.session_transaction() as session:
+            session["admin_id"] = 1
+            session["admin_verified"] = True
             session["_csrf_token"] = "csrf-test"
 
         with patch.object(website, "db", return_value=connection), patch.object(

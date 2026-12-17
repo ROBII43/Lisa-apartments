@@ -302,6 +302,10 @@ def _ensure_schema_locked():
         )
         for column, definition in (
             ("room_id", "INT NULL"),
+            ("rooms_booked", "INT NOT NULL DEFAULT 1"),
+            ("nights", "INT NOT NULL DEFAULT 1"),
+            ("price_per_room_per_night", "DECIMAL(10,2) NULL"),
+            ("capacity_per_room", "INT NULL"),
             ("original_booking_value", "DECIMAL(10,2) NULL"),
             ("discount_amount", "DECIMAL(10,2) NULL"),
             ("discounted_booking", "BOOLEAN NOT NULL DEFAULT FALSE"),
@@ -329,6 +333,7 @@ def _ensure_schema_locked():
                 1,
                 20,
                 4000,
+                2,
                 "Comfortable standard rooms for your stay in Tenwek.",
             ),
             (
@@ -337,6 +342,7 @@ def _ensure_schema_locked():
                 21,
                 30,
                 2000,
+                1,
                 "Simple, comfortable accommodation at an accessible rate.",
             ),
         ):
@@ -344,16 +350,22 @@ def _ensure_schema_locked():
                 """INSERT IGNORE INTO apartments
                 (name, description, price_per_night, capacity, amenities,
                  is_active, category_key, room_start, room_end)
-                VALUES (%s,%s,%s,2,'',TRUE,%s,%s,%s)""",
+                VALUES (%s,%s,%s,%s,'',TRUE,%s,%s,%s)""",
                 (
                     category[1],
-                    category[5],
+                    category[6],
                     category[4],
+                    category[5],
                     category[0],
                     category[2],
                     category[3],
                 ),
             )
+        cursor.execute(
+            """UPDATE apartments SET capacity=LEAST(capacity,
+            CASE category_key WHEN 'economy' THEN 1 ELSE 2 END)
+            WHERE category_key IN ('economy','standard')"""
+        )
         cursor.execute(
             """SELECT id, category_key FROM apartments
             WHERE category_key IS NOT NULL FOR UPDATE"""
@@ -487,6 +499,25 @@ def _ensure_schema_locked():
                         "WHERE id=%s AND room_id IS NULL",
                         (room_id, booking_id),
                     )
+
+        cursor.execute(
+            """UPDATE bookings SET nights=GREATEST(DATEDIFF(check_out, check_in),1)"""
+        )
+        cursor.execute(
+            """UPDATE bookings b LEFT JOIN apartments a ON a.id=b.apartment_id
+            SET b.capacity_per_room=COALESCE(a.capacity,1)
+            WHERE b.capacity_per_room IS NULL"""
+        )
+        cursor.execute(
+            """UPDATE bookings SET price_per_room_per_night=
+            ROUND(booking_value / nights,2)
+            WHERE price_per_room_per_night IS NULL
+              AND booking_value IS NOT NULL AND nights > 0"""
+        )
+        cursor.execute(
+            """INSERT IGNORE INTO booking_rooms (booking_id, room_id)
+            SELECT id, room_id FROM bookings WHERE room_id IS NOT NULL"""
+        )
 
         cursor.execute("SHOW COLUMNS FROM bookings LIKE 'status'")
         booking_status = cursor.fetchone()

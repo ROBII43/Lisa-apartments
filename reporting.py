@@ -130,7 +130,10 @@ def build_report(bookings, enquiries, start, end, stay_bookings=None):
             check_outs += 1
         overlap_start = max(start, check_in)
         overlap_end = min(end + timedelta(days=1), check_out)
-        occupied_nights += max(0, (overlap_end - overlap_start).days)
+        occupied_nights += (
+            max(0, (overlap_end - overlap_start).days)
+            * int(booking.get("rooms_booked") or 1)
+        )
 
     total_bookings = len(bookings)
     successful = sum(
@@ -225,6 +228,8 @@ def create_xlsx(report):
         "Apartment",
         "Check-in",
         "Check-out",
+        "Rooms",
+        "Nights",
         "Guests",
         "Status",
         "Booking value",
@@ -241,6 +246,8 @@ def create_xlsx(report):
                 _safe_spreadsheet_value(booking.get("apartment_name")),
                 str(booking.get("check_in")),
                 str(booking.get("check_out")),
+                booking.get("rooms_booked") or 1,
+                booking.get("nights"),
                 booking.get("guests"),
                 booking.get("status"),
                 (

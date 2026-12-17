@@ -386,6 +386,7 @@ class AdminControlTests(unittest.TestCase):
         category_cursor.fetchone.return_value = {
             "id": 30001,
             "name": "Standard Rooms",
+            "category_key": "standard",
             "room_start": 1,
             "room_end": 20,
         }
