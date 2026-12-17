@@ -5989,14 +5989,14 @@ def admin_dashboard():
         apartment_images = cur.fetchall()
         cur.execute(
             """SELECT r.id, r.room_number, r.category_id, r.status,
-            COUNT(DISTINCT b.id) AS booking_count
+            COUNT(DISTINCT allocation.booking_id) AS booking_count
             FROM apartment_rooms r
-            LEFT JOIN bookings b ON (
-              b.room_id=r.id OR EXISTS (
-                SELECT 1 FROM booking_rooms br
-                WHERE br.booking_id=b.id AND br.room_id=r.id
-              )
-            )
+            LEFT JOIN (
+              SELECT room_id, booking_id FROM booking_rooms
+              UNION
+              SELECT room_id, id AS booking_id FROM bookings
+              WHERE room_id IS NOT NULL
+            ) allocation ON allocation.room_id=r.id
             GROUP BY r.id, r.room_number, r.category_id, r.status
             ORDER BY r.category_id, r.room_number"""
         )
